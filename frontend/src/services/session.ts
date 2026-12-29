@@ -34,12 +34,19 @@ export function signIn(start: (token: string) => void) {
   }
   form.onsubmit = async ev => {
     ev.preventDefault()
+    const submit = el<HTMLButtonElement>('[type=submit]', form)
+    if (submit.disabled) return
+    const creatingAccount = register
+    submit.disabled = true
+    status.textContent = creatingAccount ? 'Creating your account…' : 'Signing in…'
     const data = new FormData(form)
     const credentials = { email: String(data.get('email')), password: String(data.get('password')) }
     try {
-      const result = register ? await client.signUp(credentials) : await client.signInWithPassword(credentials)
-      status.textContent = result.error?.message || (register ? 'Check your email to verify your account.' : 'Signing in…')
+      const result = creatingAccount ? await client.signUp(credentials) : await client.signInWithPassword(credentials)
+      if (result.error) status.textContent = result.error.message
+      else if (creatingAccount && !result.data.session) status.textContent = 'Check your email to verify your account.'
     } catch (err) { status.textContent = String(err) }
+    finally { submit.disabled = false }
   }
   client.onAuthStateChange((event: AuthChangeEvent, session: Session | null) => {
     if (session) start(session.access_token)

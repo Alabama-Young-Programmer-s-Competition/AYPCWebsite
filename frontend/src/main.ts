@@ -285,10 +285,17 @@ document.addEventListener('change', ev => {
   if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) void change(ev.target).catch(notify)
 })
 document.documentElement.classList.toggle('dark', localStorage.theme === 'dark')
+let openingSession = false
 signIn(next => {
-  const initial = !token
   token = next
-  if (initial) void openSession().catch(err => { el('#login-status').textContent = String(err); notify(err) })
+  if (me || openingSession) return
+  openingSession = true
+  el('#login-status').textContent = 'Loading your AYPC account…'
+  void openSession().catch(error => {
+    const detail = error instanceof Error ? error.message : String(error)
+    el('#login-status').textContent = detail + ' Try signing in again.'
+    notify(detail)
+  }).finally(() => { openingSession = false })
 })
 icons()
 setInterval(tick, 500)
