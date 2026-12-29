@@ -1,0 +1,47 @@
+# Alabama Young Programmer's Competition
+
+AYPC is a competition host for a single organization running multiple events. The HTML, CSS and TypeScript client and FastAPI service are independent Vercel projects. Supabase owns identity and PostgreSQL storage. Judge0 is the only real code execution service.
+
+## Try the local demo
+
+Use Python 3.12, Node 22 and npm. From the repository root, open two terminals. These examples use a POSIX shell.
+
+```sh
+cd backend
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python demo.py
+APP_ENV=development LOCAL_DEMO=1 JUDGE_PROVIDER=mock python -m uvicorn main:app --reload
+```
+
+```sh
+cd frontend
+npm install
+PUBLIC_LOCAL_DEMO=1 npm run dev
+```
+
+Open [localhost:5173](http://localhost:5173). Run the initializer once per database. It refuses to overwrite an existing file. Set DEMO_DB to a new filename for both Python commands to create a fresh sandbox. Demo identities are fixed local fixtures, so keep the API bound to loopback. The browser advances demo jobs while open.
+
+1. Select **student** and open Ferry Tickets. Submit a Python draft containing `# MOCK_ACCEPT`. The mock does no execution. Any other ordinary text fails. Inspect the verdict and standings.
+2. Open a second browser session as **admin**. Use Overview to freeze, extend, end or publish. Inspect a verdict in Submissions and download the CSV from Leaderboard. The demo starts live and lasts two hours.
+3. To rehearse setup, create a new event. Set rules, registration dates and a future start. Add at least one published non-practice problem with tests for every division. Validate saved reference solutions while in draft. Open registration from Overview. Reload the student session to refresh the event list. Register a team, then join from **partner** using the invite code. Approve as needed under People.
+4. Close registration and start immediately, or let the configured schedule apply. Assign judges under People. Results become immutable on publication.
+
+## Checks
+
+```sh
+(cd backend && .venv/bin/python -m pytest)
+(cd frontend && npm run lint && npm run typecheck && npm test && npm run build)
+```
+
+The database and scoring tests also run with `cd backend && python -m unittest tests.test_workflow` using just Pydantic 2. CI runs the full commands and checks the migration against PostgreSQL with minimal Auth stubs. Commit the npm lockfile after the first networked install.
+
+## Guides
+
+- [Architecture](docs/ARCHITECTURE.md) and [data model](docs/DATABASE.md)
+- [API](docs/API.md) and [judging, test imports and scoring](docs/JUDGING.md)
+- [Deployment and first administrator](docs/DEPLOYMENT.md) and [security review](docs/SECURITY.md)
+- [Contributing](docs/CONTRIBUTING.md) and [roadmap](docs/ROADMAP.md)
+
+Run a staging rehearsal before hosting students. The managed integrations and serverless capacity need verification in your environment.

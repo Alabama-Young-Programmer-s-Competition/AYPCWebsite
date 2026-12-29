@@ -1,0 +1,120 @@
+import asyncio
+import json
+import re
+
+from app.db import limit, now, require, transaction, uid
+from app.judging.providers import provider
+from app.schemas import Settings
+from app.services.events import Event
+from app.services.scoring import ERROR
+
+
+def enqueue(event, sid, pid, attempt):
+    db = event.db
+    db.execute("delete from judging_jobs where submission_id=?", (sid,))
+    for case in db.rows("select id from test_cases where problem_id=?", pid):
+        db.insert("judging_jobs", id=uid(), submission_id=sid, case_id=case["id"], attempt=attempt, due=now())
+    db.execute("update submissions set verdict='Queued',attempt=?,passed=0 where id=?", (attempt, sid))
+
+
+def submit(event, data, validation=False):
+    db, user = event.db, event.user["id"]
+    existing = db.get("select id from submissions where competition_id=? and user_id=? and request_id=?",
+                      event.id, user, data.request_id)
+    if existing:
+        return existing
+    if validation:
+        require(event.admin and event.state == "draft")
+    else:
+        require(not event.staff and event.eligible() and event.state in ("registration", "ready", "live"))
+    problem = next((p for p in event.visible() if p["id"] == data.problem_id), None)
+    require(problem, "Problem unavailable")
+    require(validation or data.language in event.cfg.languages, "Language disabled", 422)
+    require(data.source.strip() and len(data.source.encode()) <= 65536, "Source must fit in 64 KiB", 422)
+    if data.language == "java":
+        require(re.search(r"\bclass\s+Main\b", data.source), "Use a Main class", 422)
+    team = None if validation else event.team["id"]
+    limit(db, "submit:" + (team or user), 10)
+    sid = uid()
+    count = db.need("select count(*) as n from test_cases where problem_id=?", data.problem_id)["n"]
+    db.insert("submissions", id=sid, competition_id=event.id, user_id=user, team_id=team, problem_id=data.problem_id,
+              language=data.language, source=data.source, request_id=data.request_id, submitted=event.time,
+              verdict="Pending", total=count)
+    enqueue(event, sid, data.problem_id, 1)
+    return {"id": sid}
+
+
+def claim():
+    with transaction() as db:
+        sql = "select * from judging_jobs where due<=? order by due,id limit 1"
+        row = db.get(sql if db.sqlite else sql + " for update skip locked", now())
+        if not row:
+            return None
+        row["lease"] = uid()
+        db.execute("update judging_jobs set lease=?,due=? where id=?", (row["lease"], now() + 30000, row["id"]))
+        info = db.need("""select s.competition_id,s.user_id,s.language,s.source,t.stdin,t.expected,t.position,p.body,c.config
+                        from submissions s join problems p on s.problem_id=p.id
+                        join competition_settings c on c.competition_id=s.competition_id
+                        join test_cases t on t.id=? where s.id=?""", row["case_id"], row["submission_id"])
+        config, problem = Settings.model_validate_json(info.pop("config")).model_dump(), json.loads(info.pop("body"))
+        return {**row, **info, "seconds": problem.get("seconds") or config["seconds"],
+                "memory": problem.get("memory") or config["memory"], "comparison": config["comparison"]}
+
+
+def finish(job, result=None, failed=False):
+    with transaction() as db:
+        # Snapshot a scheduled freeze before changing any verdict.
+        actor = db.need("select * from profiles where id=?", job["user_id"])
+        Event(db, actor, job["competition_id"])
+        current = db.lock("select * from judging_jobs where id=? and lease=?", job["id"], job["lease"])
+        if not current:
+            return
+        sid = job["submission_id"]
+        failures = job["failures"] + int(failed)
+        if result is None and failures < 4 and job["polls"] < 60:
+            db.execute("""update judging_jobs set lease=null,token=?,due=?,polls=polls+1,failures=? where id=?""",
+                       (job["token"], now() + (2**failures)*1000, failures, job["id"]))
+            db.execute("update submissions set verdict='Running' where id=?", (sid,))
+            return
+        result = result or {"verdict": ERROR}
+        db.insert("submission_test_results", submission_id=sid, case_id=job["case_id"], attempt=job["attempt"],
+                  verdict=result["verdict"], details=json.dumps(result))
+        db.execute("delete from judging_jobs where id=?", (job["id"],))
+        if not db.get("select 1 from judging_jobs where submission_id=?", sid):
+            verdicts = [r["verdict"] for r in db.rows("""select r.verdict from submission_test_results r
+                join test_cases t on t.id=r.case_id where r.submission_id=? and r.attempt=? order by t.position""",
+                sid, job["attempt"])]
+            verdict = ERROR if ERROR in verdicts else next((v for v in verdicts if v != "Accepted"), "Accepted")
+            db.execute("update submissions set verdict=?,passed=? where id=?", (verdict, verdicts.count("Accepted"), sid))
+
+
+async def process(size=8, judge=None):
+    judge = judge or provider()
+    jobs = []
+    for _ in range(size):
+        job = claim()
+        if not job:
+            break
+        jobs.append(job)
+    languages = None
+    if any(not j["token"] for j in jobs):
+        try:
+            languages = await asyncio.wait_for(judge.languages(), 6)
+        except Exception:
+            languages = {}
+
+    async def run(job):
+        result = None
+        try:
+            if job["token"]:
+                result = await asyncio.wait_for(judge.poll(job), 7)
+            else:
+                language = languages[job["language"]]
+                job["token"] = await asyncio.wait_for(judge.submit(job, language["id"]), 7)
+        except Exception:
+            finish(job, failed=True)
+        else:
+            finish(job, result)
+
+    await asyncio.gather(*(run(j) for j in jobs))
+    return {"processed": len(jobs)}

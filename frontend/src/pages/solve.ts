@@ -1,0 +1,32 @@
+import DOMPurify from 'dompurify'
+import { marked } from 'marked'
+import { el, html, option, badge, panel, empty, link } from '../components/ui'
+import type { View } from '../types'
+
+export function solve({ page, e, me }: View) {
+  const p = e.problems.find(x => x.id === page.split('/')[1])
+  if (!p) return empty('Problem unavailable')
+  const statement = panel(p.code + ' · ' + p.title, html`<article class="pad statement">
+    <small>${p.points} points · ${p.seconds || e.config.seconds} s · ${p.memory || e.config.memory} MB</small>
+    <div id="markdown"></div>
+    ${Object.entries({ Input: p.input_format, Output: p.output_format, Constraints: p.constraints }).map(([key, value]) =>
+    value && html`<h3>${key}</h3><p>${value}</p>`)}
+    ${p.examples.map((sample, i) => html`<h3>Example ${i + 1}</h3>Input<pre>${sample.stdin}</pre>Output<pre>${sample.expected}</pre>`)}
+    ${link('Clarifications', 'Messages')}</article>`, badge(p.difficulty))
+  const solution = panel('Solution', html`
+    <div id="editor" class="editor"></div><div class="pad stack">
+    <input id="upload" aria-label="Upload solution" type="file">
+    <small>Standard input / output · 64 KiB limit <span id="java" hidden> · Use class Main</span></small>
+    ${me.mock && html`<p>Mock judge · Include MOCK_ACCEPT for a passing fixture.</p>`}
+    <button data-action="submit" class="primary" ${!p.practice && e.state !== 'live' && 'disabled'}>Submit solution</button></div>`,
+    html`<select id="language" aria-label="Programming language">${e.config.languages.map(l => option(l, me.languages[l].name))}</select>`)
+  return html`<div class="split">${statement}${e.role === 'competitor' && solution}</div>`
+}
+
+export function renderMarkdown(text: string) {
+  const source = marked.parse(text, { async: false })
+  el('#markdown').innerHTML = DOMPurify.sanitize(source, {
+    ALLOWED_TAGS: ['p', 'strong', 'em', 'code', 'pre', 'ul', 'ol', 'li', 'br', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'table', 'thead', 'tbody', 'tr', 'td', 'th'],
+    ALLOWED_ATTR: []
+  })
+}

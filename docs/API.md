@@ -1,0 +1,37 @@
+# REST API v1
+
+Use `/api/v1` as the base. FastAPI exposes interactive documentation at `/docs` and the schema at `/openapi.json`. Send JSON and an Authorization bearer token from Supabase. Responses are JSON objects, lists or null for commands. Errors carry a detail string. Expect 401 for authentication, 403 for permissions, 404 for absent resources, 409 for conflicts, 422 for invalid data, 429 for throttling and 503 for provider availability.
+
+| Path | Methods and behavior |
+|---|---|
+| /me | GET profile, language registry and demo flags |
+| /competitions | GET eligible competitions, POST a new draft as admin |
+| /judging/status | GET discovered versions as staff |
+| /judging/reconcile | POST a bounded worker batch using a separate bearer secret |
+
+The remaining paths are relative to `/competitions/{cid}`.
+
+| Path | Methods and behavior |
+|---|---|
+| / | GET dashboard or PUT full name and config using the event URL without trailing slash |
+| /actions | POST register, ready, start, extend, freeze, unfreeze, end, publish or archive in the action field. Extend accepts minutes. |
+| /divisions, /divisions/{id} | POST create, PUT replace, DELETE unused division |
+| /teams, /teams/join | POST team name, school and division_id or POST an invite |
+| /teams/{id}, /teams/{id}/members | PUT with approved query flag or PUT membership with user_id and enabled |
+| /users/{role} | PUT judge or disabled with user_id and enabled |
+| /problems, /problems/{id}, /order | POST create, PUT replace, DELETE remove, POST ordered ID array. Read released problems from the dashboard. |
+| /problems/{id}/tests | GET admin-only problem with tests. POST to /tests/validate to enqueue saved reference. |
+| /submissions | POST source, problem_id, language and request_id. GET history with offset and size (1–100). |
+| /submissions/{id} | GET source and authorized details. POST to /rejudge for a new generation. |
+| /leaderboard, /leaderboard/export | GET division-ranked rows or admin CSV |
+| /announcements, /clarifications | POST message, optionally problem_id for a question. PUT /clarifications/{id} with answer, shared, resolved. |
+
+Example for the local fixture only
+
+```sh
+curl -H 'Authorization: Bearer student' -H 'Content-Type: application/json' \
+  -d '{"source":"# MOCK_ACCEPT","language":"python","problem_id":"ferry","request_id":"fixture-1"}' \
+  http://localhost:8000/api/v1/competitions/invitational/submissions
+```
+
+Keep the same request ID across retries of a submission. Generate a new one for new work. Submission creation returns 202 with its ID. Read history or open a verdict for details.
