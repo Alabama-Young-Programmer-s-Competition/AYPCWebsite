@@ -19,7 +19,11 @@ returning p.id,p.email;
 
 There is no public administrator signup. Other staff must sign in once to appear in People. Assign judges separately for each event.
 
-## Judge0 and reconciliation
+## Automatic judging
+
+For a Python-only event, use the [AYPC worker setup](PYTHON_WORKER.md). It pulls jobs from Vercel and runs them on an organizer computer. The rest of this section covers the optional hosted Judge0 setup.
+
+### Judge0 and reconciliation
 
 Obtain an isolated Judge0 service. Set JUDGE_PROVIDER=judge0, JUDGE0_URL and JUDGE0_KEY on the backend. Use JUDGE0_HEADER=X-Auth-Token for that authentication scheme. For a RapidAPI gateway use X-RapidAPI-Key and set JUDGE0_HOST to the gateway host. Ensure all enabled runtimes and resource limits work. Check the Overview status and execute reference tests for each language.
 
@@ -30,7 +34,19 @@ curl --fail --max-time 25 -X POST -H "Authorization: Bearer $WORKER_SECRET" \
   "$BACKEND_URL/api/v1/judging/reconcile"
 ```
 
-An existing school-operated machine or job runner can schedule this request without another hosted account. Minute-level cron is usually too slow for live judging. Each test takes at least two job operations. Budget throughput accordingly. Use bounded concurrent invocations within the provider quota, monitor errors and alert on queue age. Keep function timeouts and database latency within the lease budget. A dropped call recovers by lease expiration. Do not rely on an open dashboard for production processing.
+The included runner works from a team-operated machine that stays online during the event. On macOS with zsh, start it from the repository root. Enter the secret when prompted. The terminal hides your input.
+
+```zsh
+export BACKEND_URL=https://aypc-api.vercel.app
+read -rs 'WORKER_SECRET?AYPC worker secret: '
+printf '\n'
+export WORKER_SECRET
+sh scripts/run-judge-worker.sh --once
+```
+
+If the one-time check succeeds, run `sh scripts/run-judge-worker.sh` in the same terminal to process jobs continuously. Stop it with Ctrl+C. The runner only calls the backend, and the backend sends the tests to the configured Judge0 service. It requires curl, an internet connection and the existing Vercel worker secret. Leave the machine awake while judging. For an unattended event, run it under a supervisor that restarts it if the process or host stops.
+
+Minute-level cron is usually too slow for live judging. Each test takes at least two job operations. Budget throughput accordingly. Use bounded concurrent invocations within the provider quota, monitor errors and alert on queue age. Keep function timeouts and database latency within the lease budget. A dropped call recovers by lease expiration. Do not rely on an open dashboard for production processing.
 
 ## Vercel projects
 

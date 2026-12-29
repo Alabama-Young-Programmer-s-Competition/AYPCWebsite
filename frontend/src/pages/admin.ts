@@ -48,7 +48,9 @@ export function setup({ e, me }: View) {
     ${Object.entries(sections).map(([section, labels]) => html`<div><h3>${section}</h3>
       ${section === 'Schedule' && html`<p>Local time · Registration closes and the contest starts automatically at the saved times.</p>`}
       <div class="fields">${Object.entries(labels).map(([key, label]) => setting(key, label, e.config[key as keyof Settings]))}</div></div>`)}
-    <h3>Languages</h3><div class="actions">${Object.entries(me.languages).map(([id, l]) => check('languages', l.name, e.config.languages.includes(id), id))}</div>
+    <h3>Languages</h3><div class="actions">${me.python_worker
+      ? html`<p>Python 3 is the only language supported by the AYPC worker.</p><input type="hidden" name="languages" value="python">`
+      : Object.entries(me.languages).map(([id, l]) => check('languages', l.name, e.config.languages.includes(id), id))}</div>
     <button class="primary">${locked ? 'Settings locked' : 'Save settings'}</button>
   </fieldset></form>`
   const checklist = html`<div class="pad stack">${Object.entries(e.checklist).map(([label, ok]) => html`
@@ -98,7 +100,9 @@ export function problemForm({ e, problem: p, me }: View) {
     <h3>Private tests</h3><label>Replace with JSON file<input type="file" id="import" accept=".json"></label>
     <div id="tests">${p ? p.tests.map(testRow) : testRow()}</div><button type="button" data-action="add-case" data-id="tests">Add case</button>
     <h3>Reference solution</h3>
-    <select name="reference_language" aria-label="Reference language">${Object.entries(me.languages).map(([id, l]) => option(id, l.name, p?.reference_language === id))}</select>
+    <select name="reference_language" aria-label="Reference language">${Object.entries(me.languages)
+      .filter(([id]) => !me.python_worker || id === 'python' || id === p?.reference_language)
+      .map(([id, l]) => option(id, l.name, p?.reference_language === id))}</select>
     <textarea name="reference_source" aria-label="Reference source" rows="6">${p?.reference_source}</textarea>
     <div class="actions">${check('published', 'Published for release', p?.published)}${check('practice', 'Practice only', p?.practice)}
     <button class="primary">Save problem</button>

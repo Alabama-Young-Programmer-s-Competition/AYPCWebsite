@@ -13,13 +13,15 @@ export function solve({ page, e, me }: View) {
     value && html`<h3>${key}</h3><p>${value}</p>`)}
     ${p.examples.map((sample, i) => html`<h3>Example ${i + 1}</h3>Input<pre>${sample.stdin}</pre>Output<pre>${sample.expected}</pre>`)}
     ${link('Clarifications', 'Messages')}</article>`, badge(p.difficulty))
-  const solution = panel('Solution', html`
+  const languages = e.config.languages.filter(language => !me.python_worker || language === 'python')
+  const solution = languages.length ? panel('Solution', html`
     <div id="editor" class="editor"></div><div class="pad stack">
     <input id="upload" aria-label="Upload solution" type="file">
     <small>Standard input / output · 64 KiB limit <span id="java" hidden> · Use class Main</span></small>
     ${me.mock && html`<p>Mock judge · Include MOCK_ACCEPT for a passing fixture.</p>`}
     <button data-action="submit" class="primary" ${!p.practice && e.state !== 'live' && 'disabled'}>Submit solution</button></div>`,
-    html`<select id="language" aria-label="Programming language">${e.config.languages.map(l => option(l, me.languages[l].name))}</select>`)
+    html`<select id="language" aria-label="Programming language">${languages.map(l => option(l, me.languages[l].name))}</select>`)
+    : empty('No judging language is available for this event.')
   return html`<div class="split">${statement}${e.role === 'competitor' && solution}</div>`
 }
 

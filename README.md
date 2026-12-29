@@ -1,6 +1,6 @@
 # Alabama Young Programmer's Competition
 
-AYPC is a competition host for a single organization running multiple events. The HTML, CSS and TypeScript client and FastAPI service are independent Vercel projects. Supabase owns identity and PostgreSQL storage. Judge0 is the only real code execution service.
+AYPC is a competition host for a single organization running multiple events. The HTML, CSS and TypeScript client and FastAPI service are independent Vercel projects. Supabase owns identity and PostgreSQL storage. Automatic judging can run through Judge0 or the organizer’s Python WebAssembly worker.
 
 ## Try the local demo
 
@@ -41,6 +41,7 @@ The database and scoring tests also run with `cd backend && python -m unittest t
 
 - [Architecture](docs/ARCHITECTURE.md) and [data model](docs/DATABASE.md)
 - [API](docs/API.md) and [judging, test imports and scoring](docs/JUDGING.md)
+- [Run the Python judge on your Mac](docs/PYTHON_WORKER.md)
 - [Deployment and first administrator](docs/DEPLOYMENT.md) and [security review](docs/SECURITY.md)
 - [Contributing](docs/CONTRIBUTING.md) and [roadmap](docs/ROADMAP.md)
 

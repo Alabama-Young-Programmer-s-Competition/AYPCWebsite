@@ -6,7 +6,7 @@ The provider discovers languages, creates asynchronous executions and polls prov
 
 Judge0 receives base64 source and a single stdin with network disabled, wall and CPU limits, memory in KiB and a file cap. Expected answers remain in the application database. Confirm operator-enforced network isolation, limits and retention before use. See the [Judge0 API](https://ce.judge0.com/). The application uses output comparison after execution. Memory exhaustion detection is best effort because some engines report generic runtime errors.
 
-The local MockJudgeProvider accepts text containing MOCK_ACCEPT, passes case zero for MOCK_PARTIAL and fails other cases. Production always selects Judge0. A local fixture can opt into a real configured provider with JUDGE_PROVIDER=judge0. Only do this with authorized test material.
+The local MockJudgeProvider accepts text containing MOCK_ACCEPT, passes case zero for MOCK_PARTIAL and fails other cases. Production defaults to Judge0. Set `JUDGE_PROVIDER=worker` to use the [organizer’s Python WebAssembly worker](PYTHON_WORKER.md). This worker has no access to Supabase. AYPC shares a submission source and one test input over an authenticated lease and compares the reported stdout to the saved expected output on the server.
 
 ## Import and validate
 

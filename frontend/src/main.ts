@@ -44,7 +44,7 @@ async function check(force = false) {
     try {
       const versions = await api<Record<string, { name: string }>>(token, '/judging/status')
       providerStatus = view.e.config.languages.map(k => versions[k]?.name || k + ' unavailable').join(' · ')
-    } catch { providerStatus = 'Provider unavailable' }
+    } catch (error) { providerStatus = error instanceof Error ? error.message : 'Provider unavailable' }
   }
   const field = document.getElementById('connection')
   if (field) field.textContent = providerStatus
@@ -302,4 +302,4 @@ setInterval(tick, 500)
 setInterval(() => {
   if (!document.hidden && !busy) void refresh().catch(err => { el('#error').textContent = String(err) })
 }, 1000 * (demo ? 4 : 12))
-setInterval(() => { if (me?.demo) void api(token, '/judging/reconcile', 'POST').catch(notify) }, 2000)
+setInterval(() => { if (me?.demo && !me.python_worker) void api(token, '/judging/reconcile', 'POST').catch(notify) }, 2000)

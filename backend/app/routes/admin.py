@@ -3,9 +3,9 @@ import os
 import secrets
 from fastapi import APIRouter, Depends, Header
 from app.db import Error, limit, local, require, transaction, uid, now
-from app.judging import queue
-from app.judging.providers import provider
-from app.schemas import Action, Assignment, Competition, Division, Submission
+from app.judging import queue, worker
+from app.judging.providers import provider, worker_mode
+from app.schemas import Action, Assignment, Competition, Division, Submission, WorkerResult
 from app.security import event, identity
 from app.services import management
 from app.services.events import create
@@ -18,6 +18,10 @@ admin = APIRouter(prefix="/competitions/{cid}", tags=["Setup"])
 def create_competition(data: Competition, user=Depends(identity)):
     with transaction() as db:
         limit(db, "create:" + user["id"])
+        if worker_mode():
+            if "languages" not in data.config.model_fields_set:
+                data.config.languages = ["python"]
+            require(data.config.languages == ["python"], "Select Python as the only language for the AYPC worker", 422)
         return create(db, user, data)
 
 
@@ -26,6 +30,8 @@ def status(user=Depends(identity)):
     with transaction() as db:
         require(user["admin"] or db.get("select 1 from competition_staff where user_id=?", user["id"]))
         limit(db, "check:" + user["id"])
+        if worker_mode():
+            return worker.languages(db)
     try:
         return asyncio.run(provider().languages())
     except Exception:
@@ -34,15 +40,38 @@ def status(user=Depends(identity)):
 
 @router.post("/judging/reconcile")
 def reconcile(authorization: str = Header("")):
-    secret = os.getenv("WORKER_SECRET", "")
-    require(local() or (len(secret) >= 32 and secrets.compare_digest(authorization.encode(), ("Bearer " + secret).encode())))
+    require(not worker_mode(), "Use the Python worker endpoints", 409)
+    if not local():
+        _verify_worker_secret(authorization)
     return asyncio.run(queue.process())
+
+
+def _verify_worker_secret(authorization: str):
+    secret = os.getenv("WORKER_SECRET", "")
+    require(len(secret) >= 32 and secrets.compare_digest(authorization.encode(), ("Bearer " + secret).encode()))
+
+
+def _authorize_python_worker(authorization: str = Header("")):
+    _verify_worker_secret(authorization)
+    require(worker_mode(), "The Python worker is disabled", 409)
+
+
+@router.post("/judging/worker/claim", dependencies=[Depends(_authorize_python_worker)])
+def claim_job():
+    return worker.claim()
+
+
+@router.post("/judging/worker/result", dependencies=[Depends(_authorize_python_worker)])
+def record_job(data: WorkerResult):
+    return worker.finish(data)
 
 
 @admin.put("")
 def configure(data: Competition, e=Depends(event)):
     management.draft(e)
     c = data.config
+    if worker_mode():
+        require(c.languages == ["python"], "Select Python as the only language for the AYPC worker", 422)
     teams = e.teams()
     require(len(teams) <= c.capacity and all(t["size"] <= c.maximum and (t["school"] or not c.require_school) for t in teams),
             "Existing teams conflict with these settings", 409)
@@ -56,10 +85,13 @@ def transition(data: Action, e=Depends(event)):
     require(e.admin)
     if data.action in ("register", "start"):
         limit(e.db, "launch:" + e.user["id"])
-        try:
-            versions = asyncio.run(provider().languages())
-        except Exception:
-            raise Error("Judge unavailable. Check provider settings.", 503)
+        if worker_mode():
+            versions = worker.languages(e.db)
+        else:
+            try:
+                versions = asyncio.run(provider().languages())
+            except Exception:
+                raise Error("Judge unavailable. Check provider settings.", 503)
         missing = set(e.cfg.languages) - versions.keys()
         require(not missing, "Judge missing languages: " + ", ".join(sorted(missing)), 422)
         e.time = now()

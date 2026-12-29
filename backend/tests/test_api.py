@@ -74,3 +74,54 @@ def test_host_to_export(client, monkeypatch):
     transition("end")
     transition("publish")
     assert "Otters,Pine,100,1" in client.get(path + "/leaderboard/export", headers=admin).text
+
+
+def test_python_worker_claim_and_verdict(client, monkeypatch):
+    from app.db import transaction
+
+    monkeypatch.setenv("JUDGE_PROVIDER", "worker")
+    monkeypatch.setenv("WORKER_SECRET", "fake-test-worker-token-with-at-least-32-characters")
+    worker_headers = {"Authorization": "Bearer fake-test-worker-token-with-at-least-32-characters"}
+    api = "/api/v1/judging"
+    claim = api + "/worker/claim"
+    result = api + "/worker/result"
+    admin = {"Authorization": "Bearer admin"}
+    assert client.get(api + "/status", headers=admin).status_code == 503
+    assert client.post(claim, headers=student).status_code == 403
+    assert client.post(claim, headers=worker_headers).json() is None
+    assert list(client.get(api + "/status", headers=admin).json()) == ["python"]
+    assert client.post(api + "/reconcile").status_code == 409
+    submission = dict(problem_id="ferry", source="print(input())", request_id="wasm-1", language="python")
+    assert client.post(root + "/submissions", headers=student, json=dict(submission, language="cpp")).status_code == 422
+    response = client.post(root + "/submissions", headers=student, json=submission)
+    assert response.status_code == 202
+
+    job = client.post(claim, headers=worker_headers).json()
+    assert set(job) == {"id", "lease", "source", "stdin", "memory", "seconds"}
+    assert client.post(result, headers=student, json={}).status_code == 403
+    completed = dict(job_id=job["id"], lease=job["lease"], status="ok", stdout="incorrect")
+    assert client.post(result, headers=worker_headers, json=dict(completed, status="Accepted")).status_code == 422
+    assert client.post(result, headers=worker_headers, json=completed).status_code == 200
+    assert client.post(result, headers=worker_headers, json=completed).status_code == 409
+
+    job = client.post(claim, headers=worker_headers).json()
+    with transaction() as db:
+        db.execute("update judging_jobs set due=0 where id=?", (job["id"],))
+    replacement = client.post(claim, headers=worker_headers).json()
+    assert job["id"] == replacement["id"] and job["lease"] != replacement["lease"]
+    assert client.post(result, headers=worker_headers, json=dict(completed, job_id=job["id"], lease=job["lease"])).status_code == 409
+    assert client.post(result, headers=worker_headers, json=dict(
+        job_id=replacement["id"], lease=replacement["lease"], status="timeout")).is_success
+    latest = client.get(root + "/submissions", headers=student).json()[0]
+    assert latest["verdict"] in ("Wrong Answer", "Time Limit Exceeded")
+    assert latest["passed"] == 0
+
+    sid = response.json()["id"]
+    assert client.post(root + "/submissions/" + sid + "/rejudge", headers=admin).is_success
+    for _ in range(2):
+        job = client.post(claim, headers=worker_headers).json()
+        # The fixture's correct answer is known to the test, never sent by /claim.
+        stdout = {"15 1": "29", "1 5": "0"}[job["stdin"]]
+        assert client.post(result, headers=worker_headers, json=dict(
+            job_id=job["id"], lease=job["lease"], status="ok", stdout=stdout + "\n")).is_success
+    assert client.get(root + "/leaderboard", headers=student).json()[0]["score"] == 100

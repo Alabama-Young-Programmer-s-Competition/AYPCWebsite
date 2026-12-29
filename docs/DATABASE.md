@@ -1,6 +1,6 @@
 # Database
 
-Run `supabase/migrations/001_platform.sql` once in an empty Supabase project. Keep subsequent changes in numbered migrations. The SQLite initializer reuses the statements before the PostgreSQL-only marker.
+Apply the SQL migrations in numerical order. Keep subsequent changes in numbered migrations. The SQLite initializer reuses the statements before each PostgreSQL-only marker.
 
 | Relation | Ownership and purpose |
 |---|---|
@@ -11,6 +11,7 @@ Run `supabase/migrations/001_platform.sql` once in an empty Supabase project. Ke
 | problems, problem_divisions, test_cases | Public statement document, separate reference fields and private ordered case rows. The problem save transaction refreshes both the assignment links and document. |
 | submissions | Original author, team, source, problem, server timestamp, request key, generation and current verdict. A null team denotes reference validation. |
 | judging_jobs, submission_test_results | One outstanding job per generation and case. Result uniqueness and a lease guard reject duplicates. Old generations remain for review. |
+| judge_worker_heartbeat | Timestamp of the latest authenticated Python worker poll. This table is private to the API. |
 | announcements, clarification_requests | Notices, team questions, shared replies and private staff reports. |
 | audit_logs, rate_limits | Staff and membership changes plus expiring request counters. |
 

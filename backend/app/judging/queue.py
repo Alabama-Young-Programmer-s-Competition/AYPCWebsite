@@ -3,7 +3,7 @@ import json
 import re
 
 from app.db import limit, now, require, transaction, uid
-from app.judging.providers import provider
+from app.judging.providers import provider, worker_mode
 from app.schemas import Settings
 from app.services.events import Event
 from app.services.scoring import ERROR
@@ -29,6 +29,7 @@ def submit(event, data, validation=False):
         require(not event.staff and event.eligible() and event.state in ("registration", "ready", "live"))
     problem = next((p for p in event.visible() if p["id"] == data.problem_id), None)
     require(problem, "Problem unavailable")
+    require(not worker_mode() or data.language == "python", "The local judging worker only supports Python", 422)
     require(validation or data.language in event.cfg.languages, "Language disabled", 422)
     require(data.source.strip() and len(data.source.encode()) <= 65536, "Source must fit in 64 KiB", 422)
     if data.language == "java":
@@ -44,9 +45,12 @@ def submit(event, data, validation=False):
     return {"id": sid}
 
 
-def claim():
+def claim(python_worker=False):
     with transaction() as db:
-        sql = "select * from judging_jobs where due<=? order by due,id limit 1"
+        sql = "select * from judging_jobs where due<=?"
+        if python_worker:
+            sql += " and submission_id in (select id from submissions where language='python')"
+        sql += " order by due,id limit 1"
         row = db.get(sql if db.sqlite else sql + " for update skip locked", now())
         if not row:
             return None
@@ -61,21 +65,21 @@ def claim():
                 "memory": problem.get("memory") or config["memory"], "comparison": config["comparison"]}
 
 
-def finish(job, result=None, failed=False):
+def finish(job, result=None, failed=False, require_fresh=False):
     with transaction() as db:
         # Snapshot a scheduled freeze before changing any verdict.
         actor = db.need("select * from profiles where id=?", job["user_id"])
         Event(db, actor, job["competition_id"])
         current = db.lock("select * from judging_jobs where id=? and lease=?", job["id"], job["lease"])
-        if not current:
-            return
+        if not current or (require_fresh and current["due"] <= now()):
+            return False
         sid = job["submission_id"]
         failures = job["failures"] + int(failed)
         if result is None and failures < 4 and job["polls"] < 60:
             db.execute("""update judging_jobs set lease=null,token=?,due=?,polls=polls+1,failures=? where id=?""",
                        (job["token"], now() + (2**failures)*1000, failures, job["id"]))
             db.execute("update submissions set verdict='Running' where id=?", (sid,))
-            return
+            return True
         result = result or {"verdict": ERROR}
         db.insert("submission_test_results", submission_id=sid, case_id=job["case_id"], attempt=job["attempt"],
                   verdict=result["verdict"], details=json.dumps(result))
@@ -86,6 +90,7 @@ def finish(job, result=None, failed=False):
                 sid, job["attempt"])]
             verdict = ERROR if ERROR in verdicts else next((v for v in verdicts if v != "Accepted"), "Accepted")
             db.execute("update submissions set verdict=?,passed=? where id=?", (verdict, verdicts.count("Accepted"), sid))
+        return True
 
 
 async def process(size=8, judge=None):

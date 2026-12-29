@@ -119,3 +119,7 @@ def provider() -> Provider:
     if local() and os.getenv("JUDGE_PROVIDER", "mock") == "mock":
         return MockJudgeProvider()
     return Judge0Provider()
+
+
+def worker_mode() -> bool:
+    return os.getenv("JUDGE_PROVIDER") == "worker"

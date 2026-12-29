@@ -105,6 +105,16 @@ class Submission(Model):
     request_id: Name
 
 
+class WorkerResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    job_id: Name
+    lease: Name
+    status: Literal["ok", "compilation error", "runtime error", "timeout", "memory limit", "output limit", "internal error"]
+    stdout: str = Field("", max_length=65536)
+    stderr: str = Field("", max_length=8192)
+    elapsed: float = Field(0, ge=0, le=30)
+
+
 class Action(Model):
     action: Literal["register", "ready", "start", "extend", "end", "freeze", "unfreeze", "publish", "archive"]
     minutes: int = Field(15, ge=1, le=360)
