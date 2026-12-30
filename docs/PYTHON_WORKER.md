@@ -64,9 +64,18 @@ Use this fixture for development checks only. It runs trusted source in the same
 
 ### CheerpJ queue demo
 
-The worker now has an experimental CheerpJ adapter for trusted Java fixtures. It starts a disposable Chromium session for each case, passes only source, stdin and limits across the process boundary, and posts the result under the original lease. The browser driver serves runtime assets from a local directory and rejects requests outside its synthetic origin. The parent sets a 45-second browser deadline. Competition-specific CPU and memory limits are not enforced by this prototype, so it refuses all source except the exact built-in fixtures and connects only to an HTTP loopback API.
+The experimental CheerpJ adapter starts a disposable Chromium session for each trusted Java fixture and posts the result under the original lease. The browser receives source, stdin and limits. The API credentials and expected answers stay outside the browser. The parent sets a 45-second browser deadline. The prototype does not enforce competition CPU and memory limits. It accepts only the built-in Java fixtures and connects only to an HTTP loopback API.
 
-The startup check requires Playwright in the worker's existing virtual environment, a Chromium executable, and an [authorized self-hosted CheerpJ distribution](https://cheerpj.com/docs/overview) with the Java 17 toolchain and `loader.js`. The self-hosted bundle must load exclusively from the local asset origin. The BrowserCode playground and CDN loader alone do not provide that bundle.
+Both modes require Playwright in the worker's virtual environment and a Chromium executable. The runner page displays the supplied CheerpJ wordmark on both light and dark backgrounds.
+
+**CDN mode.** Use the [official CheerpJ 5.1 loader](https://cheerpj.com/docs/changelog) with Java 17. Outbound browser requests are limited to GET and HEAD requests to the vendor's runtime origin, with redirects and WebSockets blocked. The runner also restricts stdin to the built-in synthetic test inputs. The check verifies exact stdout for `31 11`, rejects malformed Java, and simulates a missing loader before any Java runs.
+
+```sh
+judge_worker/.venv/bin/python -m judge_worker.worker --check \
+  --cheerpj-cdn --chromium /path/to/chromium
+```
+
+**Local bundle mode.** Use an [authorized self-hosted CheerpJ distribution](https://cheerpj.com/docs/licensing) with the Java 17 toolchain and `loader.js`. The browser driver serves runtime assets from the local directory and rejects requests outside its synthetic origin.
 
 ```sh
 judge_worker/.venv/bin/python -m judge_worker.worker --check \
@@ -74,7 +83,7 @@ judge_worker/.venv/bin/python -m judge_worker.worker --check \
   --chromium /path/to/chromium
 ```
 
-After it passes, start the SQLite worker demo described below. Replace `--check` with `--allow-local` and use the same loopback `BACKEND_URL` and `WORKER_SECRET` as the demo setup. Submit `FERRY_FIXTURE` from [cheerpj.py](../judge_worker/cheerpj.py) for Ferry Tickets. The Python handoff tests use a simulated browser reply. The automated Chromium path still needs verification with the self-hosted bundle before use.
+After the chosen check passes, start the SQLite worker demo described below. Replace `--check` with `--allow-local` and use the same loopback `BACKEND_URL` and `WORKER_SECRET` as the demo setup. Submit `FERRY_FIXTURE` from [cheerpj.py](../judge_worker/cheerpj.py) for Ferry Tickets. The Python handoff and routing tests simulate browser responses. Real Chromium execution and production isolation remain unverified. Use both paths for synthetic local fixtures only.
 
 ## 2. Enable worker judging on the site
 
