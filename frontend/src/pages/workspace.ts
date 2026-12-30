@@ -14,11 +14,6 @@ export function shell({ page, e, me }: View) {
   const section = page.split('/')[0]
   const selected = ['Solve', 'Edit'].includes(section) ? 'Problems' : section
   const staff = e.role !== 'competitor'
-  const visible = Object.keys(navigation).filter(name => {
-    if (name === 'Team') return !staff
-    if (['Setup', 'People'].includes(name)) return e.role === 'admin'
-    return true
-  })
   el('#section').textContent = section
   el('#role').textContent = e.role
   el('#nav-label').textContent = staff ? 'Management' : 'Workspace'
@@ -28,8 +23,22 @@ export function shell({ page, e, me }: View) {
   if (page === 'Messages') localStorage.setItem(key, String(latest))
   const unread = latest > Number(localStorage.getItem(key) || 0)
   el('#unread').hidden = !unread
-  put('#workspace-nav', html`${visible.map(name => html`<button data-go="${name}" class="${name === selected ? 'selected' : ''}">
-    ${icon(navigation[name])}${name}${name === 'Messages' && unread && html`<i class="dot"></i>`}</button>`)}`)
+  const nav = el('#workspace-nav')
+  if (nav.dataset.role !== e.role) {
+    const visible = Object.keys(navigation).filter(name => {
+      if (name === 'Team') return !staff
+      if (['Setup', 'People'].includes(name)) return e.role === 'admin'
+      return true
+    })
+    put(nav, html`${visible.map(name => html`<button data-go="${name}">
+      ${icon(navigation[name])}${name}${name === 'Messages' && html`<i class="dot" hidden></i>`}</button>`)}`)
+    nav.dataset.role = e.role
+  }
+  for (const button of nav.querySelectorAll('button')) {
+    if (button.dataset.go === selected) button.setAttribute('aria-current', 'page')
+    else button.removeAttribute('aria-current')
+  }
+  el('.dot', nav).hidden = !unread
   const heading = section === 'Overview' ? e.name : section === 'Solve' ? 'Problem workspace' : section === 'Edit' ? 'Problem editor' : section
   put('#heading', html`${e.config.logo && html`<img alt="" width="46" referrerpolicy="no-referrer" src="${e.config.logo}">`}<h1>${heading}</h1>${badge(e.state)}`)
 }

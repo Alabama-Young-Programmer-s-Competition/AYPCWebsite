@@ -24,7 +24,7 @@ export function signIn(start: (token: string) => void) {
   }
   const client = auth
   let register = false
-  const toggle = el('[data-action="signup"]')
+  const toggle = el<HTMLButtonElement>('[data-action="signup"]')
   toggle.onclick = () => {
     register = !register
     toggle.textContent = register ? 'Back to sign in' : 'Create account'
@@ -37,7 +37,7 @@ export function signIn(start: (token: string) => void) {
     const submit = el<HTMLButtonElement>('[type=submit]', form)
     if (submit.disabled) return
     const creatingAccount = register
-    submit.disabled = true
+    submit.disabled = toggle.disabled = true
     status.textContent = creatingAccount ? 'Creating your account…' : 'Signing in…'
     const data = new FormData(form)
     const credentials = { email: String(data.get('email')), password: String(data.get('password')) }
@@ -46,7 +46,7 @@ export function signIn(start: (token: string) => void) {
       if (result.error) status.textContent = result.error.message
       else if (creatingAccount && !result.data.session) status.textContent = 'Check your email to verify your account.'
     } catch (err) { status.textContent = String(err) }
-    finally { submit.disabled = false }
+    finally { submit.disabled = toggle.disabled = false }
   }
   client.onAuthStateChange((event: AuthChangeEvent, session: Session | null) => {
     if (session) start(session.access_token)

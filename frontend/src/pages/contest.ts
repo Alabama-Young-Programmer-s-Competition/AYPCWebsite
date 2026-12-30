@@ -22,8 +22,8 @@ function controls(e: EventData) {
 
 export const connectivity = () => html`<div class="actions"><strong>Judge</strong><span id="connection">Checking…</span><button type="button" data-action="check">Check</button></div>`
 
-function metric(symbol: string, title: string, value: string | number, suffix?: string) {
-  return html`<div><span class="metric-label">${icon(symbol)}${title}</span><strong>${value}</strong> ${suffix}</div>`
+function metric(title: string, value: string | number, suffix?: string) {
+  return html`<div><span>${title}</span><strong>${value}</strong> ${suffix}</div>`
 }
 
 export function overview(w: View) {
@@ -32,13 +32,13 @@ export function overview(w: View) {
   const division = e.divisions.find(d => d.id === e.team?.division_id)?.name
   const rank = e.board.find(r => r.id === e.team?.id)?.rank
   const metrics = player ? [
-    metric('medal', 'Team score', e.mine?.score || 0, 'pts'),
-    metric('circle-check', 'Solved', e.problems.filter(p => e.attempts?.[p.id]?.solved).length, '/ ' + e.problems.length),
-    metric('flag', 'Division rank', rank ? '#' + rank : '—', division)
+    metric('Team score', e.mine?.score || 0, 'pts'),
+    metric('Solved', e.problems.filter(p => e.attempts?.[p.id]?.solved).length, '/ ' + e.problems.length),
+    metric('Division rank', rank ? '#' + rank : '—', division)
   ] : [
-    metric('users', 'Registered teams', e.teams.length, e.active + ' active'),
-    metric('send', 'Submissions', e.stats.reduce((n, s) => n + s.n, 0), (e.stats.find(s => s.verdict === 'Accepted')?.n || 0) + ' accepted'),
-    metric('flag', 'Pending jobs', e.pending, e.questions.filter(q => !q.resolved).length + ' open questions')
+    metric('Registered teams', e.teams.length, e.active + ' active'),
+    metric('Submissions', e.stats.reduce((n, s) => n + s.n, 0), (e.stats.find(s => s.verdict === 'Accepted')?.n || 0) + ' accepted'),
+    metric('Pending jobs', e.pending, e.questions.filter(q => !q.resolved).length + ' open questions')
   ]
   return html`${player && html`<p class="subtitle">${e.team ? [e.team.name, e.team.school, division].filter(Boolean).join(' / ') : e.config.description}</p>`}
     ${player && !e.eligible && teams(e)}

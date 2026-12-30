@@ -19,7 +19,7 @@ let token = '', root = '', serial = 0, clockStart = 0, toastTimer = 0
 let me: Profile
 let view: View | undefined
 let editor: ReturnType<typeof mount> | undefined
-let busy = false, dirty = false
+let busy = false, dirty = false, polling = false
 let providerStatus = ''
 let lastCheck = 0
 
@@ -42,12 +42,17 @@ function tick() {
 
 async function check(force = false) {
   if (!view || !document.getElementById('connection')) return
+  const eventId = view.e.id
   if (force || Date.now() - lastCheck > 60000) {
     lastCheck = Date.now()
     try {
       const versions = await api<Record<string, { name: string }>>(token, '/judging/status')
+      if (view?.e.id !== eventId) return
       providerStatus = view.e.config.languages.map(k => versions[k]?.name || k + ' unavailable').join(' · ')
-    } catch (error) { providerStatus = error instanceof Error ? error.message : 'Provider unavailable' }
+    } catch (error) {
+      if (view?.e.id !== eventId) return
+      providerStatus = error instanceof Error ? error.message : 'Provider unavailable'
+    }
   }
   const field = document.getElementById('connection')
   if (field) field.textContent = providerStatus
@@ -70,7 +75,13 @@ function draw() {
 async function refresh(force = false) {
   if (!root || !me) return
   const id = ++serial
-  const e = await api<EventData>(token, root)
+  let e: EventData
+  try {
+    e = await api<EventData>(token, root)
+  } catch (error) {
+    if (id === serial) throw error
+    return
+  }
   if (id !== serial) return
   const old = view
   const reset = !old || e.id !== old.e.id || e.role !== old.e.role || e.team?.id !== old.e.team?.id
@@ -97,6 +108,12 @@ async function choose(id: string) {
   dialog.close()
   providerStatus = ''
   lastCheck = 0
+  const nav = el('#workspace-nav')
+  nav.replaceChildren()
+  delete nav.dataset.role
+  for (const selector of ['#heading', '#section', '#role', '#error']) el(selector).textContent = ''
+  el('#unread').hidden = true
+  tick()
   put('#page', empty('Loading competition…'))
   await refresh(true)
 }
@@ -318,8 +335,10 @@ signIn(next => {
   }).finally(() => { openingSession = false })
 })
 icons()
-setInterval(tick, 500)
+setInterval(() => { if (view && !document.hidden) tick() }, 1000)
 setInterval(() => {
-  if (!document.hidden && !busy) void refresh().catch(err => { el('#error').textContent = String(err) })
+  if (!root || document.hidden || busy || polling || openingSession) return
+  polling = true
+  void refresh().catch(err => { el('#error').textContent = String(err) }).finally(() => { polling = false })
 }, 1000 * (demo ? 4 : 12))
 setInterval(() => { if (me?.demo && !me.worker_mode) void api(token, '/judging/reconcile', 'POST').catch(notify) }, 2000)
