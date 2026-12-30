@@ -7,41 +7,39 @@
       <form id="credentials">
         <label>Email<input type="email" name="email" required autocomplete="email"></label>
         <label>Password<input type="password" name="password" required minlength="8" autocomplete="current-password"></label>
-        <button class="primary wide" type="submit">Sign in</button>
+        <button class="primary" type="submit">Sign in</button>
         <button class="link" type="button" data-action="signup">Create account</button>
       </form>
       <p role="status" id="login-status"></p>
     </div>
   </main>
   <div class="shell" id="portal" hidden>
-    <button class="shade" aria-label="Close navigation" data-action="menu" hidden></button>
+    <button class="shade" tabindex="-1" aria-hidden="true" data-action="menu" hidden></button>
     <aside id="workspace-sidebar">
-      <small>Competition</small>
-      <select id="competitions" aria-label="Choose competition"></select>
+      <button class="mobile close-nav" type="button" data-action="menu">Close navigation</button>
+      <label for="competitions">Competition</label>
+      <select id="competitions"></select>
       <button class="add" data-action="create" hidden><i data-lucide="plus"></i>New competition</button>
       <small id="nav-label">Workspace</small>
       <nav id="workspace-nav" aria-label="Workspace"></nav>
       <div class="account">
-        <b id="initials"></b><div class="truncate"><span id="email"></span><p id="role"></p></div>
+        <div class="truncate"><span id="email"></span><p id="role"></p></div>
         <button aria-label="Sign out" data-action="exit"><i data-lucide="log-out"></i></button>
       </div>
     </aside>
-    <div class="body">
+    <main class="workspace" id="workspace-content" tabindex="-1">
       <header class="top">
-        <button class="mobile" aria-label="Workspace navigation" aria-expanded="false" aria-controls="workspace-sidebar" data-action="menu"><i data-lucide="menu"></i></button>
-        <span class="crumb">Workspace <i data-lucide="chevron-right"></i><strong id="section"></strong></span>
-        <div class="flex-1"></div>
+        <button class="mobile" aria-label="Workspace navigation" aria-expanded="false" aria-controls="workspace-sidebar" data-action="menu"><i data-lucide="menu"></i><i id="unread" class="dot" hidden></i></button>
+        <div class="heading" id="heading"><h1>Competition workspace</h1></div>
         <span class="timer" hidden><i data-lucide="clock"></i><span id="timer-caption"></span><b id="time"></b></span>
-        <button aria-label="Messages" data-go="Messages"><i data-lucide="bell"></i><i id="unread" class="dot" hidden></i></button>
       </header>
-      <main>
-        <div class="demo" hidden></div>
+      <div class="workspace-page">
+        <p class="demo" hidden></p>
         <p class="error" id="error" role="alert"></p>
-        <div class="heading" id="heading"></div>
         <div id="page">Loading workspace…</div>
-      </main>
-    </div>
+      </div>
+    </main>
   </div>
 </div>
-<dialog id="detail"></dialog>
+<dialog id="detail" aria-labelledby="detail-title"></dialog>
 <div class="toast" role="status" hidden><span></span><button aria-label="Dismiss" data-action="dismiss">×</button></div>

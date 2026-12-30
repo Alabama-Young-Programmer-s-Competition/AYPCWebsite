@@ -63,6 +63,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r judge_worker/requirements.txt
-      - run: python -m unittest judge_worker.test_java
+      - run: python -m unittest judge_worker.test_java judge_worker.test_cheerpj
       - run: python -m judge_worker.runtime
       - run: python -m judge_worker.worker --check

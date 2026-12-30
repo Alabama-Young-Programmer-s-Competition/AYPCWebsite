@@ -72,12 +72,28 @@ def main():
     parser.add_argument("--stdlib", type=Path, help="Override the installed CPython WASI lib directory")
     parser.add_argument("--llvm", type=Path, help="Enable C and C++ using a verified WASI LLVM toolchain directory")
     parser.add_argument("--java", type=Path, help="Check and enable a Java 17 WASI distribution")
+    parser.add_argument("--cheerpj-assets", type=Path, help="Try CheerpJ with trusted fixtures in the loopback demo")
+    parser.add_argument("--chromium", type=Path, help="Chromium executable for the CheerpJ demo")
     parser.add_argument("--check", action="store_true", help="Test the sandbox without connecting to AYPC")
     parser.add_argument("--allow-local", action="store_true", help="Allow unencrypted connections only to a local demo")
     args = parser.parse_args()
     if bool(args.module) != bool(args.stdlib):
         parser.error("--module and --stdlib must be supplied together")
+    if bool(args.cheerpj_assets) != bool(args.chromium):
+        parser.error("--cheerpj-assets and --chromium must be supplied together")
+    if args.cheerpj_assets and (args.java or not (args.check or args.allow_local)):
+        parser.error("CheerpJ requires a local demo or --check and cannot be combined with --java")
     try:
+        if args.cheerpj_assets:
+            from .cheerpj import CheerpJDemo, require_loopback
+
+            if not args.check:
+                require_loopback(os.getenv("BACKEND_URL", ""))
+            browser = CheerpJDemo(args.cheerpj_assets, args.chromium)
+            browser.check()
+            if args.check:
+                print("CheerpJ Java demo checks passed.", flush=True)
+                return
         from .runtime import RUNTIME, runtime_files
         from .sandbox import PythonSandbox
 
@@ -99,6 +115,8 @@ def main():
             java = JavaSandbox(args.java)
             java.check()
             sandboxes["java"] = java
+        if args.cheerpj_assets:
+            sandboxes["java"] = browser
         print("Sandbox checks passed for: " + ", ".join(sandboxes), flush=True)
         if args.check:
             return

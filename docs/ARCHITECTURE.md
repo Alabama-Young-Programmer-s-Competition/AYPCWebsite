@@ -8,11 +8,11 @@ The browser authenticates directly with Supabase Auth. It uses a bearer access t
 
 ## Browser implementation
 
-The build renders two static pages with the shared header and footer in frontend/index.html. The public homepage at `/` uses frontend/pages/home.html for event details, announcements, registration information, and the contest guide. Edit that file when the organizer supplies confirmed details or published links. The competition portal at `/portal/` loads the sign-in and workspace code from main.ts. Both pages share the theme preference in site.ts.
+The build renders two static pages with the shared header in frontend/index.html. The build adds section navigation to the homepage. The portal uses its workspace navigation after sign-in. The public homepage at `/` uses frontend/pages/home.html for event details, announcements, registration information, and the contest guide. Edit that file when the organizer supplies confirmed details or published links. The competition portal at `/portal/` loads the sign-in and workspace code from main.ts. Both pages share the theme preference in site.ts.
 
 Standard TypeScript modules generate the changing workspace sections using the escaping helper in components/ui.ts. Dynamic attribute values must be quoted. Never interpolate untrusted data as an attribute name, raw HTML, a URL scheme or a class of executable content. Problem Markdown is separately sanitized. Event delegation handles clicks and forms. State refresh leaves editors and active forms intact.
 
-CSS lives in src/style.css, including Tailwind utilities compiled by the CLI. The small build.mjs script bundles browser TypeScript, Monaco and its worker with esbuild. Node is needed only during build or local development. Vitest is used solely for testing and can bring its own transitive tooling. The static deployment serves dist. Run npm run dev for automatic rebuilds and reload the browser after edits.
+CSS lives in src/style.css, including Tailwind utilities compiled by the CLI. The public pages and portal share light and dark tokens. Organizer accent colors apply to workspace primary buttons with contrast-preserving tones. On narrow screens, workspace navigation opens as a drawer and wide tables scroll within their sections. The small build.mjs script bundles browser TypeScript, Monaco and its worker with esbuild. Node is needed only during build or local development. Vitest is used solely for testing and can bring its own transitive tooling. The static deployment serves dist. Run npm run dev for automatic rebuilds and reload the browser after edits.
 
 ## State and consistency
 

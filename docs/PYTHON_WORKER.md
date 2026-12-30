@@ -38,6 +38,44 @@ No compatible distribution has been verified. The adapter requires standalone WA
 
 Run `judge_worker/.venv/bin/python -m unittest judge_worker.test_java` for fixture tests. With a reviewed distribution, add `--java judge_worker/.java --check` to the worker invocation to compile a record, read two integers, verify their sum, and reject malformed Java. Leave the flag off until verified. Missing or failing requested toolchains stop startup before the worker contacts the API.
 
+### Local browser Java 17 proof of concept
+
+[BrowserCode](https://browsercode.io/java/run-in-browser) uses CheerpJ to compile and run Java in the browser. In Safari on the organizer's Mac, selecting Java 17 and running the program below compiled successfully. Entering `31 11` in the terminal printed `42` and the program exited with code 0.
+
+```java
+import java.util.Scanner;
+
+public class Main {
+    record Pair(int a, int b) {}
+
+    public static void main(String[] args) {
+        var in = new Scanner(System.in);
+        var pair = new Pair(in.nextInt(), in.nextInt());
+        System.out.println(pair.a() + pair.b());
+    }
+}
+```
+
+This verifies that the organizer's Mac can execute a Java 17 console program in WebAssembly. BrowserCode is a manual test surface. It does not process AYPC jobs, and its runtime does not implement the worker's WASI interface.
+
+The [automated Java fixture](../judge_worker/cheerpj_probe/Main.java) tests the inner compile and run cycle. Open a disposable BrowserCode Java project, select Java 17, replace `Main.java` with the fixture, and select **Run**. The fixture invokes `ToolProvider.getSystemJavaCompiler()`, runs a fixed solution with two in-memory stdin streams, asserts exact stdout including the final newline, and checks that malformed source generates compiler diagnostics. The browser probe passed both cases (`31 11` produced `42`, and `-5 8` produced `3`) and rejected the malformed program. No terminal input is needed.
+
+Use this fixture for development checks only. It runs trusted source in the same Java runtime as the test harness. A contest runner needs a fresh browser execution environment for each case and must collect output and enforce limits outside the Java program.
+
+### CheerpJ queue demo
+
+The worker now has an experimental CheerpJ adapter for trusted Java fixtures. It starts a disposable Chromium session for each case, passes only source, stdin and limits across the process boundary, and posts the result under the original lease. The browser driver serves runtime assets from a local directory and rejects requests outside its synthetic origin. The parent sets a 45-second browser deadline. Competition-specific CPU and memory limits are not enforced by this prototype, so it refuses all source except the exact built-in fixtures and connects only to an HTTP loopback API.
+
+The startup check requires Playwright in the worker's existing virtual environment, a Chromium executable, and an [authorized self-hosted CheerpJ distribution](https://cheerpj.com/docs/overview) with the Java 17 toolchain and `loader.js`. The self-hosted bundle must load exclusively from the local asset origin. The BrowserCode playground and CDN loader alone do not provide that bundle.
+
+```sh
+judge_worker/.venv/bin/python -m judge_worker.worker --check \
+  --cheerpj-assets /path/to/cheerpj-runtime \
+  --chromium /path/to/chromium
+```
+
+After it passes, start the SQLite worker demo described below. Replace `--check` with `--allow-local` and use the same loopback `BACKEND_URL` and `WORKER_SECRET` as the demo setup. Submit `FERRY_FIXTURE` from [cheerpj.py](../judge_worker/cheerpj.py) for Ferry Tickets. The Python handoff tests use a simulated browser reply. The automated Chromium path still needs verification with the self-hosted bundle before use.
+
 ## 2. Enable worker judging on the site
 
 1. Finish any existing Judge0 jobs before switching the deployment. Keep the first Python event in Draft during setup.

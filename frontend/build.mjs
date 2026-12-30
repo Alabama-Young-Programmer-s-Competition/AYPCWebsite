@@ -17,15 +17,18 @@ mkdirSync('dist/portal', {recursive:true})
 function buildPages() {
   const layout = readFileSync('index.html', 'utf8')
   const title = "Alabama Young Programmer's Competition"
-  const current = ' aria-current="page"'
+  const navigation = `<nav class="site-nav" aria-label="On this page">
+        <a href="#announcements">Announcements</a>
+        <a href="#registration">Registration</a>
+        <a href="#contest-guide">Contest guide</a>
+      </nav>`
   for (const page of ['home', 'portal']) {
     const portal = page === 'portal'
     const content = readFileSync(`pages/${page}.html`, 'utf8').trimEnd()
     const output = layout
       .replace('<!-- title -->', portal ? `Competition portal | ${title}` : title)
       .replace('<!-- portal-assets -->', portal ? '<link rel="stylesheet" href="/main.css">\n  <script type="module" src="/main.js"></script>' : '')
-      .replace('<!-- home-current -->', portal ? '' : current)
-      .replace('<!-- portal-current -->', portal ? current : '')
+      .replace('<!-- site-navigation -->', portal ? '' : navigation)
       .replace('  <!-- content -->', () => content)
     writeFileSync(portal ? 'dist/portal/index.html' : 'dist/index.html', output)
   }

@@ -1,5 +1,5 @@
 import type { View, Settings, Division, Example, EventData } from '../types'
-import { html, table, badge, icon, link, panel, check, option, el } from '../components/ui'
+import { html, table, badge, icon, panel, check, option, el } from '../components/ui'
 import { dateInput } from '../services/utils'
 import { teams, connectivity } from './contest'
 
@@ -16,7 +16,7 @@ const choices: Record<string, string[]> = { tiebreak: ['earliest', 'solved', 'fe
 function setting(k: string, label: string, value: unknown) {
   if (typeof value === 'boolean') return check(k, label, value)
   if (choices[k]) return html`<label>${label}<select name="${k}">${choices[k].map(o => option(o, o, o === value))}</select></label>`
-  if (['rules', 'description'].includes(k)) return html`<label>${label}<textarea name="${k}">${value}</textarea></label>`
+  if (['rules', 'description'].includes(k)) return html`<label class="full-field">${label}<textarea name="${k}" rows="${k === 'rules' ? 5 : 3}">${value}</textarea></label>`
   const type = dates.includes(k) ? 'datetime-local' : typeof value === 'number' ? 'number' : k === 'accent' ? 'color' : 'text'
   return html`<label>${label}<input name="${k}" type="${type}" value="${dates.includes(k) ? dateInput(Number(value)) : value}" ${type === 'number' && 'step=any'}></label>`
 }
@@ -33,8 +33,8 @@ export function settingsData(data: FormData, config: Settings) {
 
 function divisionForm(locked: boolean, d?: Division) {
   return html`<form data-form="division" data-id="${d?.id}"><fieldset ${locked && 'disabled'}>
-    <div class="fields"><input name="name" placeholder="Division name" aria-label="Division name" value="${d?.name}" required>
-    <input name="eligibility" placeholder="Eligibility" aria-label="Eligibility" value="${d?.eligibility}">
+    <div class="fields"><label>Division name<input name="name" value="${d?.name}" required></label>
+    <label>Eligibility<input name="eligibility" value="${d?.eligibility}"></label>
     ${check('restricted', 'Manual eligibility review', !!d?.restricted)}</div>
     <div class="actions"><button>${d ? 'Update' : 'Add division'}</button>
       ${d && html`<button type="button" class="danger" data-action="remove-division" data-id="${d.id}">Remove</button>`}</div>
@@ -46,18 +46,18 @@ export function setup({ e, me }: View) {
   const workerLanguages = new Set(['python', ...(me.worker_languages ?? []), ...e.config.languages])
   const config = html`<form class="pad" data-form="settings"><fieldset ${locked && 'disabled'}>
     <label>Competition name<input name="name" value="${e.name}" required></label>
-    ${Object.entries(sections).map(([section, labels]) => html`<div><h3>${section}</h3>
+    ${Object.entries(sections).map(([section, labels]) => html`<div class="form-section"><h3>${section}</h3>
       ${section === 'Schedule' && html`<p>Local time · Registration closes and the contest starts automatically at the saved times.</p>`}
       <div class="fields">${Object.entries(labels).map(([key, label]) => setting(key, label, e.config[key as keyof Settings]))}</div></div>`)}
-    <h3>Languages</h3><div class="actions">${Object.entries(me.languages)
+    <div class="form-section"><h3>Languages</h3><div class="actions">${Object.entries(me.languages)
       .filter(([id]) => !me.worker_mode || workerLanguages.has(id))
       .map(([id, language]) => check('languages', language.name, e.config.languages.includes(id), id))}</div>
-    ${me.worker_mode && html`<p>Start the worker and reload this page to see newly available languages.</p>`}
+    ${me.worker_mode && html`<p>Start the worker and reload this page to see newly available languages.</p>`}</div>
     <button class="primary">${locked ? 'Settings locked' : 'Save settings'}</button>
   </fieldset></form>`
   const checklist = html`<div class="pad stack">${Object.entries(e.checklist).map(([label, ok]) => html`
     <span class="actions ${ok ? 'success' : ''}">${icon(ok ? 'circle-check' : 'circle')}${label}</span>`)}
-    ${link('Manage problems', 'Problems')}${link('Competition controls', 'Overview')}</div>`
+    </div>`
   return html`<div class="overview"><div>${panel('Competition settings', config)}
     ${panel('Divisions', html`<div class="pad">${e.divisions.map(d => divisionForm(locked, d))}${!locked && divisionForm(false)}</div>`)}</div>
     <div>${panel('Launch checklist', checklist)}${panel('Provider', html`<div class="pad">${connectivity()}</div>`)}</div></div>`
@@ -85,7 +85,7 @@ export function testRow(item?: Example) {
 }
 
 export function problemForm({ e, problem: p, me }: View) {
-  return panel(p?.title || 'New problem', html`<form class="pad" data-form="problem">
+  return panel('', html`<form class="pad" data-form="problem">
     <div class="fields">
       <label>Identifier<input name="code" required value="${p?.code}"></label>
       <label>Title<input name="title" required value="${p?.title}"></label>
@@ -98,11 +98,11 @@ export function problemForm({ e, problem: p, me }: View) {
     ${(['description', 'input_format', 'output_format', 'constraints'] as const).map(k => html`
       <label class="capitalize">${k === 'description' ? 'Statement (Markdown)' : k.replace('_', ' ')}
       <textarea name="${k}" rows="${k === 'description' ? 7 : 2}" ${k === 'description' && 'required'}>${p?.[k]}</textarea></label>`)}
-    <h3>Public examples</h3><div id="examples">${p?.examples.map(testRow)}</div>
+    <h3 class="form-section">Public examples</h3><div id="examples">${p?.examples.map(testRow)}</div>
     <button type="button" data-action="add-case" data-id="examples">Add example</button>
-    <h3>Private tests</h3><label>Replace with JSON file<input type="file" id="import" accept=".json"></label>
+    <h3 class="form-section">Private tests</h3><label>Replace with JSON file<input type="file" id="import" accept=".json"></label>
     <div id="tests">${p ? p.tests.map(testRow) : testRow()}</div><button type="button" data-action="add-case" data-id="tests">Add case</button>
-    <h3>Reference solution (optional)</h3>
+    <h3 class="form-section">Reference solution (optional)</h3>
     <p>Judging uses the private test inputs and expected outputs. Add a reference solution only if you want to check the tests against it.</p>
     <select name="reference_language" aria-label="Reference language">${Object.entries(me.languages)
       .filter(([id]) => !me.worker_mode || e.config.languages.includes(id) || id === p?.reference_language)

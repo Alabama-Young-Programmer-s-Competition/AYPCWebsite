@@ -10,11 +10,10 @@ const navigation: Record<string, string> = {
   Team: 'users', Rules: 'book-open', Setup: 'settings', People: 'users'
 }
 
-export function shell({ page, e, me }: View) {
-  const section = page.split('/')[0]
+export function shell({ page, e, me, problem }: View) {
+  const [section, problemId] = page.split('/')
   const selected = ['Solve', 'Edit'].includes(section) ? 'Problems' : section
   const staff = e.role !== 'competitor'
-  el('#section').textContent = section
   el('#role').textContent = e.role
   el('#nav-label').textContent = staff ? 'Management' : 'Workspace'
   el('#portal').style.setProperty('--accent', e.config.accent)
@@ -23,6 +22,7 @@ export function shell({ page, e, me }: View) {
   if (page === 'Messages') localStorage.setItem(key, String(latest))
   const unread = latest > Number(localStorage.getItem(key) || 0)
   el('#unread').hidden = !unread
+  el('.top .mobile').setAttribute('aria-label', unread ? 'Workspace navigation, unread messages' : 'Workspace navigation')
   const nav = el('#workspace-nav')
   if (nav.dataset.role !== e.role) {
     const visible = Object.keys(navigation).filter(name => {
@@ -38,23 +38,35 @@ export function shell({ page, e, me }: View) {
     if (button.dataset.go === selected) button.setAttribute('aria-current', 'page')
     else button.removeAttribute('aria-current')
   }
-  el('.dot', nav).hidden = !unread
-  const heading = section === 'Overview' ? e.name : section === 'Solve' ? 'Problem workspace' : section === 'Edit' ? 'Problem editor' : section
-  put('#heading', html`${e.config.logo && html`<img alt="" width="46" referrerpolicy="no-referrer" src="${e.config.logo}">`}<h1>${heading}</h1>${badge(e.state)}`)
+  const messagesButton = el('[data-go=Messages]', nav)
+  el('.dot', messagesButton).hidden = !unread
+  if (unread) messagesButton.setAttribute('aria-label', 'Messages, unread updates')
+  else messagesButton.removeAttribute('aria-label')
+  const overviewPage = section === 'Overview'
+  const solvedProblem = section === 'Solve' ? e.problems.find(p => p.id === problemId) : undefined
+  const headings: Record<string, string> = {
+    Overview: e.name,
+    Solve: solvedProblem ? solvedProblem.code + ' · ' + solvedProblem.title : 'Problem workspace',
+    Edit: problem ? problem.code + ' · ' + problem.title : 'New problem',
+    Leaderboard: ['published', 'archived'].includes(e.state) ? 'Final results' : 'Standings',
+    Submissions: 'Submission history'
+  }
+  put('#heading', html`${overviewPage && e.config.logo && html`<img alt="" width="36" referrerpolicy="no-referrer" src="${e.config.logo}">`}
+    <h1>${headings[section] || section}</h1>${overviewPage && badge(e.state)}`)
 }
 
 export function content(w: View) {
   const { e, page } = w
   const admin = e.role === 'admin'
   switch (page.split('/')[0]) {
-    case 'Problems': return problems(e)
+    case 'Problems': return problems(e, false)
     case 'Solve': return solve(w)
     case 'Edit': return admin && e.state === 'draft' ? problemForm(w) : empty('Editing is locked')
     case 'Leaderboard': return board(w)
     case 'Submissions': return history(w)
     case 'Messages': return messages(e)
     case 'Team': return teams(e)
-    case 'Rules': return html`<article class="panel pad whitespace-pre-wrap">${e.config.rules || 'No rules posted.'}</article>`
+    case 'Rules': return html`<article class="rules whitespace-pre-wrap">${e.config.rules || 'No rules posted.'}</article>`
     case 'People': return admin ? people(e) : empty('Administrator only')
     case 'Setup': return admin ? setup(w) : empty('Administrator only')
     default: return overview(w)

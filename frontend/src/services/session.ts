@@ -9,7 +9,7 @@ export function signIn(start: (token: string) => void) {
     form.hidden = true
     el('#demo-users').hidden = false
     put('#demo-users', html`<p>Local demo · Choose an account</p>
-      ${['student', 'admin', 'judge', 'partner', 'rival'].map(id => html`<button class="wide capitalize" data-user="${id}">${id}${icon('chevron-right')}</button>`)}`)
+      ${['student', 'admin', 'judge', 'partner', 'rival'].map(id => html`<button class="capitalize" data-user="${id}">${id}${icon('chevron-right')}</button>`)}`)
     el('#demo-users').onclick = ev => {
       const user = (ev.target as Element).closest('button')?.dataset.user
       if (user) { sessionStorage.account = user; start(user) }

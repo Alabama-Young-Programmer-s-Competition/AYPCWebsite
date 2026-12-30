@@ -12,7 +12,7 @@ import { render, shell } from './pages/workspace'
 const picker = el<HTMLSelectElement>('#competitions')
 const dialog = el<HTMLDialogElement>('#detail')
 const sidebar = el('#workspace-sidebar')
-const menu = el('.mobile')
+const menu = el('.top .mobile')
 const shade = el('.shade')
 const title = "Alabama Young Programmer's Competition"
 let token = '', root = '', serial = 0, clockStart = 0, toastTimer = 0
@@ -94,7 +94,9 @@ async function refresh(force = false) {
     if (!e.divisions.some(d => d.id === view?.division)) view.division = e.divisions[0].id
   }
   picker.selectedOptions[0].textContent = e.name
-  const editing = /^(Solve|Edit|Setup)/.test(view.page) || dirty || !!document.activeElement?.closest('form')
+  const focused = document.activeElement
+  const editing = /^(Solve|Edit|Setup)/.test(view.page) || dirty || !!focused?.closest('form') ||
+    (!!focused?.closest('#page') && focused.matches(':focus-visible'))
   if (reset || force || old?.e.state !== e.state || !editing) draw()
   else { shell(view); icons(); tick() }
 }
@@ -111,8 +113,10 @@ async function choose(id: string) {
   const nav = el('#workspace-nav')
   nav.replaceChildren()
   delete nav.dataset.role
-  for (const selector of ['#heading', '#section', '#role', '#error']) el(selector).textContent = ''
+  for (const selector of ['#role', '#error']) el(selector).textContent = ''
+  put('#heading', html`<h1>Competition workspace</h1>`)
   el('#unread').hidden = true
+  menu.setAttribute('aria-label', 'Workspace navigation')
   tick()
   put('#page', empty('Loading competition…'))
   await refresh(true)
@@ -125,11 +129,9 @@ async function go(page: string) {
   const problem = page.startsWith('Edit/') && pid !== 'new' ? await api<Problem>(token, root + '/problems/' + pid + '/tests') : undefined
   if (!view || w.e.id !== view.e.id) return
   view = { ...view, page, problem, offset: 0, history: [] }
-  if (sidebar.classList.contains('open')) {
-    setMenu(false)
-    menu.focus()
-  }
+  if (sidebar.classList.contains('open')) setMenu(false)
   draw()
+  el('#workspace-content').focus({ preventScroll: true })
   window.scrollTo(0, 0)
 }
 
@@ -141,8 +143,8 @@ async function openSession() {
   el<HTMLFormElement>('#credentials').reset()
   el('#login').hidden = true
   el('#portal').hidden = false
+  el<HTMLAnchorElement>('.skip-link').hash = 'workspace-content'
   el('#email').textContent = me.email
-  el('#initials').textContent = me.email.slice(0, 2).toUpperCase()
   el('[data-action=create]').hidden = !me.admin
   el('.demo').hidden = !me.demo
   el('.demo').textContent = 'Local demo' + (me.mock ? ' · Mock judge · No code is executed' : '')
@@ -161,6 +163,10 @@ async function run(path: string, body?: unknown, method = 'POST', destination?: 
     dialog.close()
     if (view && destination) view = { ...view, page: destination, problem: undefined, offset: 0 }
     await refresh(true)
+    if (destination && origin === root) {
+      el('#workspace-content').focus({ preventScroll: true })
+      window.scrollTo(0, 0)
+    }
     notify(path === '/submissions' ? 'Submission queued' : 'Saved')
   } finally { busy = false }
 }
@@ -259,7 +265,7 @@ async function click(action: string, id: string) {
     case 'inspect': {
       const detail = await api<{ source: string; verdict: string; results?: unknown[] }>(token, root + '/submissions/' + id)
       if (view?.e.id !== e.id) return
-      put(dialog, html`<header><h2>${detail.verdict}</h2><button data-action="close" aria-label="Close">×</button></header>
+      put(dialog, html`<header><h2 id="detail-title">${detail.verdict}</h2><button data-action="close" aria-label="Close">×</button></header>
         <pre>${detail.source}</pre>${detail.results?.map(r => html`<pre>${JSON.stringify(r, null, 2)}</pre>`)}
         ${e.role !== 'competitor' && html`<div class="actions"><button data-action="rejudge" data-id="${id}">Rejudge</button>
           <button data-action="report" data-id="${id}">Report test case</button></div>`}`)
@@ -321,6 +327,11 @@ document.addEventListener('keydown', ev => {
     menu.focus()
   }
 })
+document.addEventListener('focusin', ev => {
+  if (sidebar.classList.contains('open') && ev.target instanceof Node &&
+      !sidebar.contains(ev.target) && ev.target !== shade) setMenu(false)
+})
+matchMedia('(max-width: 960px)').addEventListener('change', () => setMenu(false))
 document.addEventListener('themechange', () => editor?.theme())
 let openingSession = false
 signIn(next => {

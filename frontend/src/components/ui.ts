@@ -27,8 +27,7 @@ export function put(selector: string | HTMLElement, markup: Markup) {
 }
 
 export const icon = (name: string) => html`<i data-lucide="${name}" aria-hidden="true"></i>`
-export const empty = (text: string) => html`<div class="empty">${icon('inbox')}${text}</div>`
-export const link = (text: string, page: string) => html`<button class="link" data-go="${page}">${text} ${icon('arrow-right')}</button>`
+export const empty = (text: string) => html`<p class="empty">${text}</p>`
 export const option = (id: string, name: string, selected = false) => html`<option value="${id}" ${selected && 'selected'}>${name}</option>`
 export const check = (name: string, label: string, checked = false, value = 'yes') => html`
 <label><input type="checkbox" name="${name}" value="${value}" ${checked && 'checked'}>${label}</label>`
@@ -37,15 +36,17 @@ export function badge(text: string) {
   const tone = ['Solved', 'Accepted', 'Easy', 'live', 'published', 'Approved'].includes(text) ? 'good' :
     ['Running', 'Queued', 'Medium', 'Pending', 'Frozen'].includes(text) ? 'warn' :
       /Error|Wrong|Exceeded|Hard/.test(text) ? 'bad' : ''
-  return html`<span class="badge ${tone}">${['Solved', 'Accepted'].includes(text) && icon('circle-check')}${text}</span>`
+  return html`<span class="badge ${tone}">${text}</span>`
 }
 
-export function panel(title: string, body: unknown, action?: unknown) {
-  return html`<section class="panel"><header><h2>${title}</h2>${action}</header>${body}</section>`
+export function panel(title: string, body: unknown, action?: Markup, variant = '') {
+  if (!title && !action) return html`<div class="panel ${variant}">${body}</div>`
+  return html`<section class="panel ${variant}"><header class="${!title ? 'toolbar' : ''}">
+    ${title && html`<h2>${title}</h2>`}${action}</header>${body}</section>`
 }
 
-export function table(head: string[], rows: Markup[], message = 'No records yet') {
+export function table(head: string[], rows: Markup[], message = 'No records yet', numeric: string[] = []) {
   if (!rows.length) return empty(message)
-  return html`<div class="overflow-x-auto"><table><thead><tr>${head.map(h => html`<th>${h}</th>`)}</tr></thead>
+  return html`<div class="table-scroll" tabindex="0"><table><thead><tr>${head.map(h => html`<th scope="col" class="${numeric.includes(h) ? 'number' : ''}">${h}</th>`)}</tr></thead>
   <tbody>${rows}</tbody></table></div>`
 }
