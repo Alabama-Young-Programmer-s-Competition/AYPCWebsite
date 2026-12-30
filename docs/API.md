@@ -8,8 +8,11 @@ Use `/api/v1` as the base. FastAPI exposes interactive documentation at `/docs` 
 | /competitions | GET eligible competitions, POST a new draft as admin |
 | /judging/status | GET discovered versions as staff |
 | /judging/reconcile | POST a bounded worker batch using a separate bearer secret |
+| /judging/worker/preflight | POST a checked language list with the worker bearer secret to verify worker mode and read access to queue and heartbeat columns. Returns ready, languages and demo. No heartbeat, lease or test data. |
 | /judging/worker/claim | POST with the worker bearer secret and its checked language list in local worker mode. Returns one leased case whose language matches the worker, or null. The payload contains source, language, input and limits, never expected output. |
 | /judging/worker/result | POST with the worker bearer secret and the job ID, lease, execution status and output. A stale lease returns 409. The server compares the output and records the verdict. |
+
+Hosted CheerpJ workers must provide `reviewed_java: true` with Java in both preflight and claim requests. This requires JAVA_REVIEW_ENABLED=1. Only approved Java jobs are eligible for those workers.
 
 The remaining paths are relative to `/competitions/{cid}`.
 
@@ -24,6 +27,7 @@ The remaining paths are relative to `/competitions/{cid}`.
 | /problems, /problems/{id}, /order | POST create, PUT replace, DELETE remove, POST ordered ID array. Read released problems from the dashboard. |
 | /problems/{id}/tests | GET admin-only problem with tests. POST to /tests/validate to enqueue saved reference. |
 | /submissions | POST source, problem_id, language and request_id. GET history with offset and size (1–100). |
+| /submissions/{id}/java-review | POST an admin decision of approve or reject for a pending Java submission. The decision is audited. |
 | /submissions/{id} | GET source and authorized details. POST to /rejudge for a new generation. |
 | /leaderboard, /leaderboard/export | GET division-ranked rows or admin CSV |
 | /announcements, /clarifications | POST message, optionally problem_id for a question. PUT /clarifications/{id} with answer, shared, resolved. |

@@ -57,9 +57,15 @@ def _authorize_worker(authorization: str = Header("")):
     require(worker_mode(), "The WebAssembly worker is disabled", 409)
 
 
+@router.post("/judging/worker/preflight", dependencies=[Depends(_authorize_worker)])
+def check_worker(data: WorkerClaim):
+    return worker.preflight(data.languages, data.reviewed_java)
+
+
 @router.post("/judging/worker/claim", dependencies=[Depends(_authorize_worker)])
 def claim_job(data: WorkerClaim | None = None):
-    return worker.claim(data.languages if data else ["python"])
+    data = data or WorkerClaim()
+    return worker.claim(data.languages, data.reviewed_java)
 
 
 @router.post("/judging/worker/result", dependencies=[Depends(_authorize_worker)])
@@ -72,6 +78,7 @@ def configure(data: Competition, e=Depends(event)):
     management.draft(e)
     c = data.config
     if worker_mode():
+        worker.require_supported(c.languages)
         available = {"python", *e.cfg.languages} | worker.languages(e.db, require_online=False).keys()
         require(set(c.languages) <= available, "Start a worker that supports the selected languages", 422)
     teams = e.teams()

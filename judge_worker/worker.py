@@ -1,7 +1,9 @@
 """Standalone organizer-side worker. The Vercel app does not import this package."""
 import argparse
+from getpass import getpass
 import json
 import os
+import sys
 from dataclasses import asdict
 from pathlib import Path
 from time import sleep
@@ -16,7 +18,7 @@ class NoRedirects(HTTPRedirectHandler):
 
 
 class WorkerAPI:
-    def __init__(self, origin, secret, allow_local=False, languages=("python",)):
+    def __init__(self, origin, secret, allow_local=False, languages=("python",), *, reviewed_java=False):
         url = urlsplit(origin)
         trusted_scheme = url.scheme == "https" or (
             allow_local and url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
@@ -29,9 +31,27 @@ class WorkerAPI:
         self.base = origin.rstrip("/") + "/api/v1/judging/worker"
         self.secret = secret
         self.languages = tuple(languages)
+        self.reviewed_java = reviewed_java
+        if reviewed_java and (url.scheme != "https" or "java" not in self.languages):
+            raise ValueError("Reviewed Java requires a verified HTTPS site and Java support.")
         self.http = build_opener(NoRedirects())
 
+    def preflight(self):
+        try:
+            reply = self.post("/preflight", {"languages": list(self.languages)})
+        except HTTPError as error:
+            hint = {403: "Check WORKER_SECRET.", 404: "Check the API URL and deploy the updated backend.",
+                    409: "Set JUDGE_PROVIDER=worker on the backend.", 422: "Check the requested languages."}
+            raise RuntimeError(f"Worker preflight failed (HTTP {error.code}). " +
+                               hint.get(error.code, "Check the backend and database migrations.")) from None
+        except (URLError, TimeoutError, ValueError):
+            raise RuntimeError("Worker preflight failed. Check the API origin and network connection.") from None
+        if reply != {"ready": True, "languages": sorted(set(self.languages)), "demo": False}:
+            raise RuntimeError("Expected a non-demo AYPC worker API with matching language support.")
+
     def post(self, path, payload):
+        if self.reviewed_java and path in ("/preflight", "/claim"):
+            payload = {**payload, "reviewed_java": True}
         request = Request(self.base + path, method="POST", data=json.dumps(payload).encode(), headers={
             "Content-Type": "application/json", "Authorization": "Bearer " + self.secret,
         })
@@ -48,7 +68,11 @@ def work_once(api, sandboxes):
         return False
     try:
         sandbox = sandboxes[job.get("language", "python")]
-        if job.get("language") in ("c", "cpp"):
+        if job.get("language") == "java" and getattr(api, "reviewed_java", False) is True:
+            if job.get("reviewed_java") is not True:
+                raise ValueError("Missing Java review.")
+            outcome = sandbox.run_reviewed(job["source"], job["stdin"], job["seconds"], job["memory"])
+        elif job.get("language") in ("c", "cpp"):
             outcome = sandbox.run(job["source"], job["stdin"], job["seconds"], job["memory"], job["language"])
         else:
             outcome = sandbox.run(job["source"], job["stdin"], job["seconds"], job["memory"])
@@ -78,7 +102,18 @@ def main():
     parser.add_argument("--chromium", type=Path, help="Chromium executable for the CheerpJ demo")
     parser.add_argument("--check", action="store_true", help="Test the sandbox without connecting to AYPC")
     parser.add_argument("--allow-local", action="store_true", help="Allow unencrypted connections only to a local demo")
+    parser.add_argument("--site", metavar="HTTPS_ORIGIN",
+                        help="Verify the deployed backend before starting. Prompts for a hidden worker secret.")
+    parser.add_argument("--preflight", action="store_true", help="With --site, verify setup and exit without claiming jobs")
+    parser.add_argument("--reviewed-java", action="store_true",
+                        help="Use separate CheerpJ browsers on a Mac for admin-approved Java only")
     args = parser.parse_args()
+    if args.reviewed_java and (not args.site or sys.platform != "darwin"):
+        parser.error("--reviewed-java requires --site on macOS")
+    if args.preflight and not args.site:
+        parser.error("--preflight requires --site")
+    if args.site and (args.check or args.allow_local or args.java or args.cheerpj_assets or args.cheerpj_cdn):
+        parser.error("Use --reviewed-java with --site. Local fixture flags cannot connect to the site.")
     if bool(args.module) != bool(args.stdlib):
         parser.error("--module and --stdlib must be supplied together")
     browser_demo = args.cheerpj_assets is not None or args.cheerpj_cdn
@@ -120,11 +155,32 @@ def main():
             sandboxes["java"] = java
         if browser_demo:
             sandboxes["java"] = browser
+        if args.reviewed_java:
+            from .cheerpj import CheerpJDemo
+            browsers = Path(__file__).parent / ".venv" / "browsers"
+            chromium = next(browsers.rglob("chrome-headless-shell"), None)
+            if not chromium:
+                raise ValueError("Chromium headless shell missing from the worker environment.")
+            reviewed = CheerpJDemo(None, chromium, offline_execution=True, memory_guard=True, split=True)
+            reviewed.check(standalone=True)
+            sandboxes["java"] = reviewed
         print("Sandbox checks passed for: " + ", ".join(sandboxes), flush=True)
         if args.check:
             return
-        api = WorkerAPI(os.getenv("BACKEND_URL", ""), os.getenv("WORKER_SECRET", ""), args.allow_local,
-                        tuple(sandboxes))
+        if args.site:
+            if not sys.stdin.isatty():
+                raise ValueError("Run --site in an interactive terminal for hidden secret entry.")
+            if not args.site.startswith("https://"):
+                raise ValueError("Provide the HTTPS backend origin for --site.")
+            secret = getpass(f"Worker secret for {args.site}: ")
+            api = WorkerAPI(args.site, secret, languages=tuple(sandboxes), reviewed_java=args.reviewed_java)
+            api.preflight()
+            print("API authentication, worker mode and queue schema checks passed.", flush=True)
+            if args.preflight:
+                return
+        else:
+            api = WorkerAPI(os.getenv("BACKEND_URL", ""), os.getenv("WORKER_SECRET", ""), args.allow_local,
+                            tuple(sandboxes))
         print("AYPC worker is running for " + ", ".join(sandboxes) + ". Press Ctrl+C to stop.", flush=True)
         while True:
             try:
@@ -140,7 +196,7 @@ def main():
                 sleep(5)
     except KeyboardInterrupt:
         print("AYPC worker stopped.")
-    except (ImportError, OSError, ValueError, RuntimeError) as error:
+    except (EOFError, ImportError, OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"AYPC worker stopped: {error}\n")
 
 

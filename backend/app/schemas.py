@@ -105,7 +105,12 @@ class Submission(Model):
     request_id: Name
 
 
+class JavaReview(Model):
+    decision: Literal["approve", "reject"]
+
+
 class WorkerClaim(Model):
+    reviewed_java: Literal[True] | None = None
     languages: list[Language] = Field(default_factory=lambda: ["python"], min_length=1, max_length=4)
 
 

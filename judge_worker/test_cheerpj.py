@@ -1,4 +1,6 @@
 """Tests for the handoff. These tests do not start a browser."""
+import asyncio
+import base64
 import json
 import errno
 import unittest
@@ -8,7 +10,9 @@ from subprocess import TimeoutExpired
 from unittest.mock import AsyncMock, Mock, patch
 
 from .cheerpj import CDN_LOADER_ERROR, FERRY_FIXTURE, FIXTURE, INVALID, CheerpJDemo, cleanup_scratch, require_loopback
-from .cheerpj_driver import CDN_LOADER, ORIGIN, serve_asset
+from .cheerpj import OUTPUT_PROBE, TIME_PROBE
+from .cheerpj_driver import CDN_LOADER, ORIGIN, export_fixture, run_case, run_fixture, serve_asset
+from .cheerpj_driver import MemoryMonitorError, RendererLimitExceeded, guarded_evaluation, renderer_rss_kib
 from .sandbox import Result
 from .worker import work_once
 
@@ -16,6 +20,9 @@ from .worker import work_once
 class CheerpJTests(unittest.TestCase):
     def setUp(self):
         self.runner = CheerpJDemo.__new__(CheerpJDemo)
+        self.runner.split = False
+        self.runner.memory_guard = False
+        self.runner.offline_execution = False
         self.runner.assets = Path("/fixture/runtime")
         self.runner.chromium = Path("/fixture/chromium")
 
@@ -82,6 +89,27 @@ class CheerpJTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertEqual(result.status, "runtime error")
 
+    def test_fixture_boundary_in_both_modes(self):
+        for assets in (None, Path("/fixture/runtime")):
+            self.runner.assets = assets
+            with patch.object(self.runner, "_launch") as launch:
+                for source, stdin in ((FIXTURE, "13 17"), (FERRY_FIXTURE, "31 11"),
+                                      (OUTPUT_PROBE, ""), (TIME_PROBE, ""), (INVALID, "private")):
+                    self.assertNotEqual(self.runner.run(source, stdin, 2, 128).status, "ok")
+                launch.assert_not_called()
+
+    def test_rehearsal_requires_both_limits(self):
+        good = [Result("output limit"), Result("ok", "awake\n"), Result("timeout")]
+        with patch.object(self.runner, "_launch", side_effect=good) as launch:
+            self.runner.check_limits()
+        short, long = launch.call_args_list[1:]
+        self.assertEqual(short.args[:3], (TIME_PROBE, "S", 1))
+        self.assertEqual(long.args[:3], (TIME_PROBE, "L", 1))
+        for replies in ([Result("ok")], good[:1] + [Result("timeout")],
+                        good[:1] + [Result("ok", "")], good[:2] + [Result("internal error")]):
+            with patch.object(self.runner, "_launch", side_effect=replies), self.assertRaises(RuntimeError):
+                self.runner.check_limits()
+
     def test_cdn_startup_requires_output_syntax_error_and_outage(self):
         self.runner.assets = None
         replies = [Result("ok", "42\n"), Result("compilation error"),
@@ -104,6 +132,213 @@ class CheerpJTests(unittest.TestCase):
         for url in ("https://api.example.org", "http://localhost.example.org", "http://u@localhost:8000"):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 require_loopback(url)
+
+
+class SplitBrowserTests(unittest.IsolatedAsyncioTestCase):
+    params = dict(source=FIXTURE, stdin="31 11", split=True, memory_guard=True, seconds=3, memory=128)
+
+    async def test_separate_browser_payloads(self):
+        compiled = {"status": "compiled", "classes": "fixture"}
+        with patch("judge_worker.cheerpj_driver.execute", side_effect=[compiled, {"status": "ok"}]) as launch:
+            reply = await run_case(None, None, self.params, offline_execution=True)
+        self.assertEqual(reply["status"], "ok")
+        compiler, execution = launch.await_args_list
+        self.assertEqual(compiler.args[2], dict(source=FIXTURE, compile_only=True))
+        self.assertEqual(execution.args[2], dict(classes="fixture", stdin="31 11", memory_guard=True,
+                                                 seconds=3, memory=128))
+
+    async def test_no_execution_after_compile_error_or_without_offline_mode(self):
+        with patch("judge_worker.cheerpj_driver.execute", return_value={"status": "compilation error"}) as launch:
+            self.assertEqual((await run_case(None, None, self.params))["status"], "internal error")
+            launch.assert_not_awaited()
+            result = await run_case(None, None, self.params, offline_execution=True)
+            self.assertEqual(result["status"], "compilation error")
+            launch.assert_awaited_once()
+
+    async def test_fixed_class_names_and_version(self):
+        valid = base64.b64encode(bytes.fromhex("cafebabe 0000 003d") + b"fixture").decode()
+        page = Mock(evaluate=AsyncMock(side_effect=["compiled", "Main.class\nMain$Pair.class", valid, valid]))
+        result = await export_fixture(page, Mock())
+        self.assertEqual(result["classes"], "Main.class:" + valid + "\nMain$Pair.class:" + valid)
+        for invalid in (None, "bad!", "Y2xhc3M=", "x" * 44000):
+            page.evaluate = AsyncMock(side_effect=["compiled", "Main.class", invalid])
+            self.assertEqual((await export_fixture(page, Mock()))["status"], "internal error")
+
+    async def test_network_guard_precedes_bytecode_and_stdin(self):
+        page = Mock()
+        page.context.route = AsyncMock()
+        async def evaluate(script, *args):
+            if args:
+                page.context.route.assert_awaited_once()
+            return {"status": "ok"} if "cjFileBlob" in script else 0
+        page.evaluate = AsyncMock(side_effect=evaluate)
+        result = await run_fixture(page, "31 11", 3, Mock(), offline_execution=True, classes="fixture")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([c.args[1] for c in page.evaluate.await_args_list if len(c.args) == 2],
+                         ["fixture", "31 11"])
+
+
+class MemoryGuardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_renderer_rss_is_counted(self):
+        session = AsyncMock()
+        session.send.return_value = {"processInfo": [
+            {"id": 33, "type": "browser"}, {"id": 44, "type": "renderer"},
+            {"id": 55, "type": "Renderer"}]}
+        proc = Mock(returncode=0)
+        proc.communicate = AsyncMock(return_value=(b" 44 1000\n 55 2000\n", None))
+        with patch("asyncio.create_subprocess_exec", return_value=proc) as ps:
+            self.assertEqual(await renderer_rss_kib(session), 3000)
+            self.assertEqual(ps.await_args.args, ("/bin/ps", "-p", "44,55", "-o", "pid=,rss="))
+            proc.communicate.return_value = (b"44 1000", None)
+            with self.assertRaises(MemoryMonitorError):
+                await renderer_rss_kib(session)
+
+    async def test_final_sample_and_baseline(self):
+        page = AsyncMock()
+        page.evaluate.return_value = 42
+        for growth in (8192, 8193):
+            with patch("judge_worker.cheerpj_driver.renderer_rss_kib",
+                       side_effect=[500000, 500000 + growth]):
+                if growth == 8192:
+                    self.assertEqual(await guarded_evaluation(page, "control", 8), 42)
+                else:
+                    with self.assertRaises(RendererLimitExceeded):
+                        await guarded_evaluation(page, "control", 8)
+
+    async def test_running_evaluation_cancelled_on_growth(self):
+        page = AsyncMock()
+        cancelled = asyncio.Event()
+
+        async def pending(script):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        page.evaluate.side_effect = pending
+        with patch("judge_worker.cheerpj_driver.renderer_rss_kib", side_effect=[500000, 520000]):
+            with self.assertRaises(RendererLimitExceeded):
+                await asyncio.wait_for(guarded_evaluation(page, "control", 8), 2)
+        self.assertTrue(cancelled.is_set())
+
+    async def test_guard_failure_cannot_be_accepted(self):
+        for error, expected in ((RendererLimitExceeded(), "memory limit"),
+                                (MemoryMonitorError("unavailable"), "internal error")):
+            page = Mock(evaluate=AsyncMock(side_effect=["compiled", None]))
+            with patch("judge_worker.cheerpj_driver.guarded_evaluation", side_effect=error):
+                result = await run_fixture(page, "31 11", 2, Mock(), memory_mib=128)
+            self.assertEqual(result["status"], expected)
+            self.assertNotIn("stdout", result)
+
+
+class ExecutionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_stdin_only_after_successful_compilation(self):
+        page = Mock(evaluate=AsyncMock(side_effect=["compiled", None, 0, {"status": "ok"}]))
+        result = await run_fixture(page, "31 11", 2, Mock())
+        self.assertEqual(result["status"], "ok")
+        calls = page.evaluate.await_args_list
+        self.assertEqual(len(calls[0].args), 1)
+        self.assertEqual(calls[1].args[1], "31 11")
+        self.assertIn('"run"', calls[2].args[0])
+
+    async def test_offline_rehearsal_blocks_requests_before_input(self):
+        page = Mock()
+        page.context.route = AsyncMock()
+
+        async def evaluate(script, *args):
+            if '"compile"' in script:
+                page.context.route.assert_not_awaited()
+                return "compiled"
+            page.context.route.assert_awaited_once()
+            if args:
+                pattern, handler = page.context.route.await_args.args
+                self.assertEqual(pattern, "**/*")
+                request = AsyncMock()
+                request.request.headers = {}
+                request.request.url = CDN_LOADER
+                await handler(request)
+                request.abort.assert_awaited_once()
+            return 0 if '"run"' in script else {"status": "ok"}
+
+        page.evaluate = evaluate
+        result = await run_fixture(page, "31 11", 2, Mock(), offline_execution=True)
+        self.assertEqual(result["status"], "ok")
+
+    async def test_blocked_download_is_not_a_successful_timeout_probe(self):
+        page = Mock()
+        page.context.route = AsyncMock()
+
+        async def evaluate(script, *args):
+            if '"compile"' in script:
+                return "compiled"
+            if '"run"' in script:
+                handler = page.context.route.await_args.args[1]
+                route = AsyncMock()
+                route.request.headers = {"range": "bytes=0-9"}
+                route.request.url = CDN_LOADER + "?private"
+                await handler(route)
+                await asyncio.Event().wait()
+
+        page.evaluate = evaluate
+        result = await run_fixture(page, "", 0.02, Mock(), offline_execution=True)
+        self.assertEqual(result["status"], "internal error")
+        self.assertIn("including 1 to the CDN", result["stderr"])
+        self.assertIn(".js, byte-range", result["stderr"])
+        self.assertNotIn("private", result["stderr"])
+
+    async def test_offline_sleep_requires_matching_successful_control(self):
+        for output, second_range, expected in (
+            ("awake\n", "bytes=0-9", "timeout"),
+            ("awake\n", "bytes=10-19", "internal error"),
+            ("", "bytes=0-9", "internal error"),
+        ):
+            page = Mock()
+            page.context.route = AsyncMock()
+            runs = 0
+
+            async def evaluate(script, *args):
+                nonlocal runs
+                if '"compile"' in script:
+                    return "compiled"
+                if '"run"' in script:
+                    runs += 1
+                    route = AsyncMock()
+                    route.request.url = CDN_LOADER
+                    route.request.headers = {"range": "bytes=0-9" if runs == 1 else second_range}
+                    await page.context.route.await_args.args[1](route)
+                    route.abort.assert_awaited_once()
+                    if runs == 2:
+                        await asyncio.Event().wait()
+                    return 0
+                return {"status": "ok", "stdout": output}
+
+            page.evaluate = evaluate
+            with patch("judge_worker.cheerpj_driver.monotonic", side_effect=[0, 4]):
+                result = await run_fixture(page, "L", 0.03, Mock(), offline_execution=True, sleep_control=True)
+            self.assertEqual(result["status"], expected)
+            self.assertEqual(runs, 2 if output else 1)
+
+    async def test_compilation_failure_skips_input_and_execution(self):
+        page = Mock(evaluate=AsyncMock(side_effect=["compilation error", {"status": "compilation error"}]))
+        result = await run_fixture(page, "31 11", 2, Mock())
+        self.assertEqual(result["status"], "compilation error")
+        self.assertEqual(page.evaluate.await_count, 2)
+        for call in page.evaluate.await_args_list:
+            self.assertEqual(len(call.args), 1)
+            self.assertNotIn('"run"', call.args[0])
+
+    async def test_timeout_does_not_read_partial_output(self):
+        async def evaluate(script, *args):
+            if '"compile"' in script:
+                return "compiled"
+            if '"run"' in script:
+                await asyncio.Event().wait()
+
+        page = Mock(evaluate=AsyncMock(side_effect=evaluate))
+        result = await run_fixture(page, "", 0.01, Mock())
+        self.assertEqual(result["status"], "timeout")
+        self.assertIn("0.01s after compilation", result["stderr"])
+        self.assertEqual(page.evaluate.await_count, 3)
 
 
 class BrowserRouteTests(unittest.IsolatedAsyncioTestCase):

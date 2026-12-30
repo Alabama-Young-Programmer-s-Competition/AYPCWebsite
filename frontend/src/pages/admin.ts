@@ -1,4 +1,4 @@
-import type { View, Settings, Division, Example, EventData } from '../types'
+import type { View, Settings, Division, Example, EventData, Profile } from '../types'
 import { html, table, badge, icon, panel, check, option, el } from '../components/ui'
 import { dateInput } from '../services/utils'
 import { teams, connectivity } from './contest'
@@ -41,18 +41,23 @@ function divisionForm(locked: boolean, d?: Division) {
   </fieldset></form>`
 }
 
+export function languageOptions(me: Profile, selected: string[]) {
+  const available = new Set(['python', ...(me.worker_languages ?? []), ...selected])
+  return html`${Object.entries(me.languages)
+    .filter(([id]) => !me.worker_mode || available.has(id))
+    .map(([id, language]) => check('languages', language.name, selected.includes(id), id))}`
+}
+
 export function setup({ e, me }: View) {
   const locked = e.state !== 'draft'
-  const workerLanguages = new Set(['python', ...(me.worker_languages ?? []), ...e.config.languages])
   const config = html`<form class="pad" data-form="settings"><fieldset ${locked && 'disabled'}>
     <label>Competition name<input name="name" value="${e.name}" required></label>
     ${Object.entries(sections).map(([section, labels]) => html`<div class="form-section"><h3>${section}</h3>
       ${section === 'Schedule' && html`<p>Local time · Registration closes and the contest starts automatically at the saved times.</p>`}
       <div class="fields">${Object.entries(labels).map(([key, label]) => setting(key, label, e.config[key as keyof Settings]))}</div></div>`)}
-    <div class="form-section"><h3>Languages</h3><div class="actions">${Object.entries(me.languages)
-      .filter(([id]) => !me.worker_mode || workerLanguages.has(id))
-      .map(([id, language]) => check('languages', language.name, e.config.languages.includes(id), id))}</div>
-    ${me.worker_mode && html`<p>Start the worker and reload this page to see newly available languages.</p>`}</div>
+    <div class="form-section"><h3>Languages</h3><div class="actions" id="language-options">${languageOptions(me, e.config.languages)}</div>
+    ${me.worker_mode && !locked && html`<p>Start the organizer worker, then select Check under Provider to refresh available languages.</p>`}</div>
+    ${me.reviewed_java && html`<p>Java 17 uses CheerpJ. Review each Java submission under Submissions before it can run.</p>`}
     <button class="primary">${locked ? 'Settings locked' : 'Save settings'}</button>
   </fieldset></form>`
   const checklist = html`<div class="pad stack">${Object.entries(e.checklist).map(([label, ok]) => html`

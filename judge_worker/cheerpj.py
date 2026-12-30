@@ -1,4 +1,4 @@
-"""Loopback-only Java experiment. The runner receives no API credentials."""
+"""Separate trusted loopback fixtures and opt-in reviewed Java jobs."""
 import json
 import os
 import signal
@@ -34,10 +34,22 @@ public class Main {
 }
 """
 INVALID = "public class Main {"
-STATUSES = {"ok", "compilation error", "runtime error", "internal error", "output limit"}
+OUTPUT_PROBE = """public class Main {
+    public static void main(String[] args) {
+        System.out.print("x".repeat(65536));
+        System.out.print("!");
+    }
+}"""
+TIME_PROBE = """public class Main {
+    public static void main(String[] args) throws Exception {
+        Thread.sleep(System.in.read() == 'S' ? 10 : 4000);
+        System.out.println("awake");
+    }
+}"""
+STATUSES = {"memory limit", "timeout", "ok", "compilation error", "runtime error", "internal error", "output limit"}
 REPLY_LIMIT = 512 * 1024
 CDN_LOADER_ERROR = "CheerpJ CDN loader unavailable."
-CDN_FIXTURES = {
+FIXTURE_CASES = {
     (FIXTURE.rstrip(), "31 11"),
     (FIXTURE.rstrip(), "-5 8"),
     (FERRY_FIXTURE.rstrip(), "15 1"),
@@ -85,7 +97,10 @@ def read_result(path, elapsed):
 
 
 class CheerpJDemo:
-    def __init__(self, assets, chromium):
+    def __init__(self, assets, chromium, *, offline_execution=False, memory_guard=False, split=False):
+        self.split = split
+        self.memory_guard = memory_guard
+        self.offline_execution = offline_execution
         self.assets = assets.resolve() if assets is not None else None
         self.chromium = chromium.resolve()
         if self.assets is not None and not (self.assets / "loader.js").is_file():
@@ -100,19 +115,47 @@ class CheerpJDemo:
 
     def _run(self, source, stdin, seconds, memory, *, block_cdn=False, deadline=45):
         # The demo has no OS memory cap. Limit it to the reviewed fixtures.
+        if len(source.encode()) > 65536 or len(stdin.encode()) > 65536:
+            return Result("internal error")
+        if not 0.1 <= seconds <= 10 or not 16 <= memory <= 512:
+            return Result("internal error")
         source = source.rstrip()
         if source not in (FIXTURE.rstrip(), FERRY_FIXTURE.rstrip(), INVALID):
             return Result("compilation error", stderr="CheerpJ demo accepts only the built-in Java fixtures.")
-        if not 0.1 <= seconds <= 10 or not 16 <= memory <= 512 or len(stdin.encode()) > 65536:
-            return Result("internal error")
-        values = stdin.split()
-        if self.assets is None and (source, " ".join(values)) not in CDN_FIXTURES:
-            return Result("runtime error", stderr="CheerpJ CDN demo accepts only built-in synthetic inputs.")
+        canonical = " ".join(stdin.split())
+        if (source, canonical) not in FIXTURE_CASES:
+            return Result("runtime error", stderr="CheerpJ demo accepts only built-in synthetic inputs.")
         if self.assets is None:
-            # Send canonical synthetic text only, even if the caller adds whitespace.
-            stdin = " ".join(values) + "\n" if values else ""
-        if source != INVALID and (len(values) != 2 or any(len(v) > 10 for v in values)):
-            return Result("runtime error", stderr="The demo fixture expects two small integers.")
+            stdin = canonical + "\n" if canonical else ""
+        return self._launch(source, stdin, seconds, memory, block_cdn=block_cdn, deadline=deadline)
+
+    def run_reviewed(self, source, stdin, seconds, memory):
+        # Only called for explicit, authenticated administrator approval on the hosted queue.
+        if not (self.split and self.offline_execution and self.memory_guard and self.assets is None):
+            return Result("internal error")
+        if (not 0.1 <= seconds <= 10 or not 16 <= memory <= 512 or
+                len(source.encode()) > 65536 or len(stdin.encode()) > 65536):
+            return Result("internal error")
+        result = self._launch(source, stdin, seconds, memory, block_cdn=False, deadline=65, reviewed=True)
+        if result.status == "internal error":
+            return Result("internal error")
+        return result
+
+    def check_limits(self):
+        # Only the standalone rehearsal may run these two fixed probes.
+        # A short sleep must finish under the same deadline as the long one.
+        probes = (
+            ("output cap", OUTPUT_PROBE, "", 5, "output limit", ""),
+            ("short sleep", TIME_PROBE, "S", 1, "ok", "awake\n"),
+            ("long sleep", TIME_PROBE, "L", 1, "timeout", ""),
+        )
+        for label, source, stdin, seconds, expected, stdout in probes:
+            result = self._launch(source, stdin, seconds, 128, block_cdn=False, deadline=150)
+            if (result.status, result.stdout) != (expected, stdout):
+                raise RuntimeError(f"Java {label} check failed. Expected {expected}, got {result.status}. "
+                                   f"{result.stderr[:300]}")
+
+    def _launch(self, source, stdin, seconds, memory, *, block_cdn, deadline, reviewed=False):
         started = monotonic()
         temporary = TemporaryDirectory(prefix="aypc-cheerpj-")
         try:
@@ -120,10 +163,21 @@ class CheerpJDemo:
             scratch = Path(directory)
             request = scratch / "request.json"
             result = scratch / "result.json"
-            request.write_text(json.dumps({"source": source, "stdin": stdin, "seconds": seconds, "memory": memory}))
+            payload = {"source": source, "stdin": stdin, "seconds": seconds, "memory": memory}
+            if self.split:
+                payload.update(split=True, memory_guard=self.memory_guard)
+            if self.memory_guard:
+                payload["memory_guard"] = True
+            if reviewed:
+                payload["reviewed"] = True
+            if not reviewed and self.offline_execution and source == TIME_PROBE and stdin == "L":
+                payload["sleep_control"] = True
+            request.write_text(json.dumps(payload))
             args = [sys.executable, "-I", str(ROOT / "cheerpj_driver.py"),
                     str(self.assets) if self.assets is not None else "",
                     str(self.chromium), str(request), str(result)]
+            if self.offline_execution:
+                args.append("--offline-execution")
             if block_cdn:
                 args.append("--block-cdn")
             try:

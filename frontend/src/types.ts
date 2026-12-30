@@ -2,7 +2,7 @@ export type Registry = Record<string, { name: string; extension: string; editor:
 export interface User {
   id: string; email: string; admin: number; disabled: number; team_id?: string; judge?: string
 }
-export interface Profile extends User { languages: Registry; demo: boolean; mock: boolean; worker_mode?: boolean; worker_languages?: string[] | null }
+export interface Profile extends User { languages: Registry; demo: boolean; mock: boolean; worker_mode?: boolean; reviewed_java?: boolean; worker_languages?: string[] | null }
 export interface Settings {
   description: string; rules: string; logo: string; accent: string
   opens: number; closes: number; start: number; duration: number; practice: number; freeze: number

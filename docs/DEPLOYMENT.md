@@ -21,7 +21,7 @@ There is no public administrator signup. Other staff must sign in once to appear
 
 ## Automatic judging
 
-For a Python-only event, use the [AYPC worker setup](PYTHON_WORKER.md). It pulls jobs from Vercel and runs them on an organizer computer. The rest of this section covers the optional hosted Judge0 setup.
+For Python 3, C17 and C++17, follow the [organizer worker deployment and preflight](PYTHON_WORKER.md#2-enable-worker-judging-on-the-site). For optional Java 17 see [reviewed Java on the hosted site](PYTHON_WORKER.md#4-reviewed-java-on-the-hosted-site). Finish pending jobs before switching providers. It pulls jobs from Vercel and runs them on an organizer computer. The rest of this section covers the optional hosted Judge0 setup.
 
 ### Judge0 and reconciliation
 

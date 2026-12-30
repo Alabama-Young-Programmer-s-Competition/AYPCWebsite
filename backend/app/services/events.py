@@ -148,8 +148,10 @@ class Event:
         self.audit(a, str(data.minutes) if a == "extend" else "")
 
     def pending(self):
-        return self.db.need("""select count(*) as n from judging_jobs j join submissions s on j.submission_id=s.id
-                               where s.competition_id=?""", self.id)["n"]
+        return self.db.need("""select count(*) as n from submissions s
+                               left join judging_jobs j on j.submission_id=s.id
+                               where s.competition_id=? and (j.id is not null or s.verdict='Pending')""",
+                            self.id)["n"]
 
     def register(self, data):
         c = self.cfg

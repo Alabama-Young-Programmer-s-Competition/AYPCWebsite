@@ -19,7 +19,7 @@ function controls(e: EventData) {
   </div>`)
 }
 
-export const connectivity = () => html`<div class="actions"><strong>Judge</strong><span id="connection">Checking…</span><button type="button" data-action="check">Check</button></div>`
+export const connectivity = () => html`<div class="actions"><strong>Judge</strong><span id="connection" role="status">Checking…</span><button type="button" data-action="check">Check</button></div>`
 
 function metric(title: string, value: string | number, suffix?: string) {
   return html`<div><span>${title}</span><strong>${value}</strong> ${suffix}</div>`
@@ -69,7 +69,7 @@ export function history(w: View, compact = false) {
   const staff = w.e.role !== 'competitor'
   const list = compact ? w.e.history.slice(0, 6) : w.offset ? w.history : w.e.history
   const rows = list.map(s => html`<tr><td>${clock(s.submitted)}</td><td><span class="code">${s.code}</span></td>${staff && html`<td>${s.team || 'Reference'}</td>`}
-    <td>${s.language}</td><td><button class="link" aria-label="Inspect ${s.code} submission, ${s.verdict}" data-action="inspect" data-id="${s.id}">${badge(s.verdict)}</button></td>
+    <td>${s.language}</td><td><button class="link" aria-label="Inspect ${s.code} submission, ${s.verdict}" data-action="inspect" data-id="${s.id}">${badge(s.language === 'java' && s.verdict === 'Pending' ? 'Awaiting review' : s.verdict)}</button></td>
     <td class="number">${s.passed}/${s.total}</td></tr>`)
   return panel(compact ? 'Recent submissions' : '',
     table(['Time', 'Problem', ...(staff ? ['Team'] : []), 'Language', 'Verdict', 'Passed'], rows, 'No submissions yet', ['Passed']),

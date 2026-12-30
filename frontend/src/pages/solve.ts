@@ -17,7 +17,7 @@ export function solve({ page, e, me }: View) {
   const solution = languages.length ? panel('Solution', html`
     <div id="editor" class="editor"></div><div class="pad stack">
     <label>Upload solution<input id="upload" type="file"></label>
-    <small>Standard input / output · 64 KiB limit <span id="java" hidden> · Use class Main</span></small>
+    <small>Standard input / output · 64 KiB limit <span id="java" hidden> · Use class Main${me.reviewed_java && ' · An administrator must review Java source before judging.'}</span></small>
     ${me.mock && html`<p>Mock judge · Include MOCK_ACCEPT for a passing fixture.</p>`}
     <button data-action="submit" class="primary" ${!p.practice && e.state !== 'live' && 'disabled'}>Submit solution</button></div>`,
     html`<select id="language" aria-label="Programming language">${languages.map(l => option(l, me.languages[l].name))}</select>`, 'editor-panel')

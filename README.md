@@ -1,6 +1,6 @@
 # Alabama Young Programmer's Competition
 
-AYPC is a competition host for a single organization running multiple events. The HTML, CSS and TypeScript client and FastAPI service are independent Vercel projects. Supabase owns identity and PostgreSQL storage. Automatic judging can run through Judge0 or the organizer's WebAssembly worker. Python, C17 and C++17 have passed local worker checks. C and C++ require a separate WASI LLVM toolchain. The experimental Java 17 adapter still needs a compatible WASI distribution and real execution checks.
+AYPC is a competition host for a single organization running multiple events. The HTML, CSS and TypeScript client and FastAPI service are independent Vercel projects. Supabase owns identity and PostgreSQL storage. Automatic judging can run through Judge0 or the organizer's WebAssembly worker. Python, C17 and C++17 have passed local worker checks. C and C++ require a separate WASI LLVM toolchain. The [experimental CheerpJ worker](docs/PYTHON_WORKER.md#4-reviewed-java-on-the-hosted-site) supports admin-reviewed Java 17 programs on a Mac. It is disabled by default.
 
 ## Try the local demo
 
@@ -36,6 +36,8 @@ Open [localhost:5173](http://localhost:5173) for the public event site and choos
 ```
 
 The database and scoring tests also run with `cd backend && python -m unittest tests.test_workflow` using just Pydantic 2. CI runs the full commands and checks the migration against PostgreSQL with minimal Auth stubs. Commit the npm lockfile after the first networked install.
+
+For an optional local Mac integration test, see the [Combined competition rehearsal](docs/PYTHON_WORKER.md#combined-competition-rehearsal-mac). It uses synthetic fixtures and a temporary site. Browser Java remains experimental.
 
 ## Guides
 

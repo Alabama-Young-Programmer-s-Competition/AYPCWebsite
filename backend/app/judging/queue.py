@@ -2,8 +2,8 @@ import asyncio
 import json
 import re
 
-from app.db import limit, now, require, transaction, uid
-from app.judging.providers import provider, worker_mode
+from app.db import limit, local, now, require, transaction, uid
+from app.judging.providers import provider, reviewed_java_enabled, worker_mode
 from app.schemas import Settings
 from app.services.events import Event
 from app.services.scoring import ERROR
@@ -30,6 +30,8 @@ def submit(event, data, validation=False):
     problem = next((p for p in event.visible() if p["id"] == data.problem_id), None)
     require(problem, "Problem unavailable")
     require(validation or data.language in event.cfg.languages, "Language disabled", 422)
+    if worker_mode() and data.language == "java":
+        require(local() or reviewed_java_enabled(), "Reviewed Java is disabled", 422)
     if not validation and worker_mode() and data.language != "python":
         require(db.get("select 1 from judge_worker_languages where language=? and seen_at>=?",
                        data.language, now() - 90_000),
@@ -44,11 +46,28 @@ def submit(event, data, validation=False):
     db.insert("submissions", id=sid, competition_id=event.id, user_id=user, team_id=team, problem_id=data.problem_id,
               language=data.language, source=data.source, request_id=data.request_id, submitted=event.time,
               verdict="Pending", total=count)
-    enqueue(event, sid, data.problem_id, 1)
+    # Held Java submissions have no claimable jobs until an admin reviews the source.
+    if data.language != "java" or not reviewed_java_enabled():
+        enqueue(event, sid, data.problem_id, 1)
     return {"id": sid}
 
 
-def claim(languages=None, lease_ms=30000):
+def review_java(event, sid, decision):
+    require(event.admin)
+    require(event.state not in ("published", "archived"), "Results are locked", 409)
+    db = event.db
+    submission = db.need("select * from submissions where id=? and competition_id=?", sid, event.id)
+    require(submission["language"] == "java" and submission["verdict"] == "Pending",
+            "Submission is not awaiting review", 409)
+    if decision == "approve":
+        require(reviewed_java_enabled(), "Reviewed Java is disabled", 409)
+        enqueue(event, sid, submission["problem_id"], submission["attempt"])
+    else:
+        db.execute("update submissions set verdict='Rejected' where id=?", (sid,))
+    event.audit("java_" + decision, sid)
+
+
+def claim(languages=None, lease_ms=30000, reviewed=False):
     with transaction() as db:
         sql = "select * from judging_jobs where due<=?"
         args = [now()]
@@ -56,6 +75,11 @@ def claim(languages=None, lease_ms=30000):
             placeholders = ",".join("?" for _ in languages)
             sql += f" and submission_id in (select id from submissions where language in ({placeholders}))"
             args.extend(languages)
+        if reviewed:
+            # Never lease historical Java jobs from another provider without approval.
+            sql += """ and exists (select 1 from submissions s where s.id=judging_jobs.submission_id
+                      and (s.language!='java' or exists (select 1 from audit_logs a
+                      where a.competition_id=s.competition_id and a.action='java_approve' and a.target=s.id)))"""
         sql += " order by due,id limit 1"
         row = db.get(sql if db.sqlite else sql + " for update skip locked", *args)
         if not row:

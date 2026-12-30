@@ -3,17 +3,20 @@ import { spawn } from 'node:child_process'
 import { context } from 'esbuild'
 
 const dev = process.argv.includes('--serve')
-if (existsSync('.env')) process.loadEnvFile('.env')
+const fixture = process.argv.includes('--java-fixture')
+const outputDir = fixture ? process.env.AYPC_FIXTURE_DIR : 'dist'
+if (!outputDir || (fixture && dev)) throw Error('Expected a separate Java fixture directory')
+if (!fixture && existsSync('.env')) process.loadEnvFile('.env')
 const env = process.env
 // Never pass process.env or private server credentials to the client.
-const settings = {
+const settings = fixture ? { apiUrl: '/api/v1', demo: true } : {
   apiUrl: env.PUBLIC_API_URL || 'http://localhost:8000/api/v1',
   supabaseUrl: env.PUBLIC_SUPABASE_URL,
   publishableKey: env.PUBLIC_SUPABASE_PUBLISHABLE_KEY,
   demo: dev && env.PUBLIC_LOCAL_DEMO === '1'
 }
 
-mkdirSync('dist/portal', {recursive:true})
+mkdirSync(outputDir + '/portal', {recursive:true})
 function buildPages() {
   const layout = readFileSync('index.html', 'utf8')
   const title = "Alabama Young Programmer's Competition"
@@ -30,16 +33,16 @@ function buildPages() {
       .replace('<!-- portal-assets -->', portal ? '<link rel="stylesheet" href="/main.css">\n  <script type="module" src="/main.js"></script>' : '')
       .replace('<!-- site-navigation -->', portal ? '' : navigation)
       .replace('  <!-- content -->', () => content)
-    writeFileSync(portal ? 'dist/portal/index.html' : 'dist/index.html', output)
+    writeFileSync(outputDir + (portal ? '/portal/index.html' : '/index.html'), output)
   }
 }
 buildPages()
-const css = spawn('tailwindcss', ['-i','src/style.css','-o','dist/style.css', dev?'--watch=always':'--minify'], {stdio:'inherit'})
+const css = spawn('tailwindcss', ['-i','src/style.css','-o',outputDir + '/style.css', dev?'--watch=always':'--minify'], {stdio:'inherit'})
 css.on('exit', code => { if (code) process.exitCode = code })
 
 const build = await context({
   entryPoints: { site:'src/site.ts', main:'src/main.ts', worker:'node_modules/monaco-editor/esm/vs/editor/editor.worker.js' },
-  bundle:true, format:'esm', splitting:true, outdir:'dist', target:'es2022', minify:!dev,
+  bundle:true, format:'esm', splitting:true, outdir:outputDir, target:'es2022', minify:!dev,
   define:{PUBLIC_SETTINGS:JSON.stringify(settings)}, loader:{'.ttf':'file'}, logLevel:'info'
 })
 if (dev) {

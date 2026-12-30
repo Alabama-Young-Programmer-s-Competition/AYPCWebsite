@@ -168,3 +168,155 @@ def test_worker_claims_only_online_advertised_language(client, monkeypatch):
     response = client.post(api + "/worker/result", headers=worker_headers, json=dict(
         job_id=job["id"], lease=job["lease"], status="compilation error", stderr="invalid C++"))
     assert response.status_code == 200
+
+
+def test_multi_language_final_standings(client, monkeypatch):
+    """Simulate worker replies against the same seeded event as the browser rehearsal."""
+    import csv
+    import io
+
+    secret = "synthetic-local-worker-" + "x" * 32
+    monkeypatch.setenv("JUDGE_PROVIDER", "worker")
+    monkeypatch.setenv("WORKER_SECRET", secret)
+    worker = {"Authorization": "Bearer " + secret}
+    admin = {"Authorization": "Bearer admin"}
+    languages = ["java", "python", "c", "cpp"]
+    api = "/api/v1/judging/worker"
+
+    def claim():
+        return client.post(api + "/claim", headers=worker, json={"languages": languages}).raise_for_status().json()
+
+    def finish(language, correct=True):
+        for _ in range(2):
+            job = claim()
+            assert job["language"] == language
+            output = {"15 1": "29", "1 5": "0"}[job["stdin"]] if correct else "-1"
+            body = dict(job_id=job["id"], lease=job["lease"], status="ok", stdout=output + "\n")
+            client.post(api + "/result", headers=worker, json=body).raise_for_status()
+
+    def action(name):
+        client.post(root + "/actions", headers=admin, json={"action": name}).raise_for_status()
+
+    def score(headers):
+        rows = client.get(root + "/leaderboard", headers=headers).raise_for_status().json()
+        return next(r for r in rows if r["id"] == "red")["score"]
+
+    def submit(language, key, correct=True):
+        data = dict(problem_id="ferry", language=language, source="public class Main {}", request_id=key)
+        sent = client.post(root + "/submissions", headers=student, json=data)
+        assert sent.status_code == 202
+        finish(language, correct)
+        path = root + "/submissions/" + sent.json()["id"]
+        result = client.get(path, headers=student).raise_for_status().json()
+        assert result["verdict"] == ("Accepted" if correct else "Wrong Answer")
+        assert "results" not in result
+        return path
+
+    assert claim() is None
+    submit("python", "wrong", False)
+    assert score(student) == 0
+    action("freeze")
+    path = submit("java", "first")
+    assert client.get(path, headers={"Authorization": "Bearer rival"}).status_code == 403
+    assert (score(student), score(admin)) == (0, 100)
+    action("unfreeze")
+    for language in languages[1:]:
+        path = submit(language, language)
+        assert score(student) == 100
+        if language == "python":
+            client.post(path + "/rejudge", headers=admin).raise_for_status()
+            finish(language)
+            assert score(student) == 100
+    action("end")
+    late = dict(problem_id="ferry", language="python", source="print(-1)", request_id="after-end")
+    assert client.post(root + "/submissions", headers=student, json=late).status_code == 403
+    action("publish")
+    assert client.post(path + "/rejudge", headers=admin).status_code == 403
+    export = root + "/leaderboard/export"
+    assert client.get(export, headers=student).status_code == 403
+    rows = list(csv.DictReader(io.StringIO(client.get(export, headers=admin).text)))
+    assert (rows[0]["Team"], rows[0]["Score"], rows[0]["Solved"], rows[0]["Rank"]) == ("Redstone Rovers", "100", "1", "1")
+
+
+def test_worker_preflight_is_authenticated_and_does_not_claim(client, monkeypatch):
+    from app.db import transaction
+    from app.judging import worker
+
+    path = "/api/v1/judging/worker"
+    secret = "test-preflight-token-for-local-checks"
+    monkeypatch.setenv("WORKER_SECRET", secret)
+    headers = {"Authorization": "Bearer " + secret}
+    payload = {"languages": ["python", "cpp", "c"]}
+    check = path + "/preflight"
+    assert client.post(check, headers=headers, json=payload).status_code == 409
+    monkeypatch.setenv("JUDGE_PROVIDER", "worker")
+    assert client.post(check, headers=student, json=payload).status_code == 403
+    assert client.post(check, json=payload).status_code == 403
+    job = dict(problem_id="ferry", source="print(0)", request_id="probe", language="python")
+    assert client.post(root + "/submissions", headers=student, json=job).status_code == 202
+    with transaction() as db:
+        before = db.rows("select * from judging_jobs order by id")
+    assert client.post(check, headers=headers, json=payload).json() == {
+        "ready": True, "demo": True, "languages": ["c", "cpp", "python"]}
+    with transaction() as db:
+        assert db.rows("select * from judge_worker_languages") == []
+        assert db.rows("select * from judging_jobs order by id") == before
+    # Simulate hosted language policy while retaining the isolated SQLite connection.
+    monkeypatch.setattr(worker, "local", lambda: False)
+    assert client.post(check, headers=headers, json=payload).json()["demo"] is False
+    for endpoint in (check, path + "/claim"):
+        assert client.post(endpoint, headers=headers, json={"languages": ["java"]}).status_code == 422
+
+
+def test_reviewed_java_site_queue(client, monkeypatch):
+    from app.judging import providers, queue, worker
+    from app.db import transaction
+
+    # Use the hosted policy with SQLite and local synthetic identities.
+    for module in (providers, queue, worker):
+        monkeypatch.setattr(module, "local", lambda: False)
+    monkeypatch.setenv("JUDGE_PROVIDER", "worker")
+    monkeypatch.setenv("JAVA_REVIEW_ENABLED", "1")
+    monkeypatch.setenv("WORKER_SECRET", "w" * 40)
+    headers = {"Authorization": "Bearer " + "w" * 40}
+    admin = {"Authorization": "Bearer admin"}
+    judge = {"Authorization": "Bearer judge"}
+    path = "/api/v1/judging/worker"
+    capabilities = {"languages": ["java"], "reviewed_java": True}
+    assert client.post(path + "/claim", headers=headers, json={"languages": ["java"]}).status_code == 422
+    assert client.post(path + "/preflight", headers=headers, json=capabilities).is_success
+
+    def claim():
+        return client.post(path + "/claim", headers=headers, json=capabilities).raise_for_status().json()
+
+    def send(key):
+        data = dict(problem_id="ferry", request_id=key, language="java", source="public class Main {}")
+        sid = client.post(root + "/submissions", headers=student, json=data).raise_for_status().json()["id"]
+        return root + "/submissions/" + sid
+
+    assert claim() is None
+    approved, rejected = send("first"), send("second")
+    assert claim() is None
+    assert client.get(approved, headers=admin).json()["java_review"]
+    assert "java_review" not in client.get(approved, headers=student).json()
+    for role in (student, judge):
+        assert client.post(approved + "/java-review", headers=role, json={"decision": "approve"}).status_code == 403
+    assert client.post(approved + "/rejudge", headers=judge).status_code == 409
+    assert client.post(root + "/actions", headers=admin, json={"action": "end"}).is_success
+    assert client.post(root + "/actions", headers=admin, json={"action": "publish"}).status_code == 409
+    assert client.post(rejected + "/java-review", headers=admin, json={"decision": "reject"}).is_success
+    assert client.post(rejected + "/rejudge", headers=admin).status_code == 409
+    assert claim() is None
+    for expected in (200, 409):
+        assert client.post(approved + "/java-review", headers=admin, json={"decision": "approve"}).status_code == expected
+    for _ in range(2):
+        job = claim()
+        assert job["reviewed_java"] and "expected" not in job
+        result = dict(job_id=job["id"], lease=job["lease"], status="ok", stdout={"15 1": "29", "1 5": "0"}[job["stdin"]])
+        assert client.post(path + "/result", headers=headers, json=result).is_success
+    assert claim() is None
+    assert client.get(approved, headers=student).json()["verdict"] == "Accepted"
+    assert client.get(root + "/leaderboard", headers=student).json()[0]["score"] == 100
+    assert client.post(root + "/actions", headers=admin, json={"action": "publish"}).is_success
+    with transaction() as db:
+        assert db.need("select count(*) n from audit_logs where action in ('java_approve','java_reject')")["n"] == 2

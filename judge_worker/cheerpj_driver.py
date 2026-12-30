@@ -1,9 +1,12 @@
-"""Start a disposable browser for one trusted CheerpJ demo case."""
+"""Disposable CheerpJ browsers for trusted fixtures or administrator-reviewed source."""
 import asyncio
+import base64
 import json
 import mimetypes
 import re
 import sys
+from collections import Counter
+from time import monotonic
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
@@ -101,7 +104,219 @@ async def serve_asset(route, assets, *, block_cdn=False, report=lambda message: 
                         content_type=mimetypes.guess_type(path)[0] or "application/octet-stream")
 
 
-async def execute(assets, chromium, params, *, stage, report, block_cdn=False):
+class MemoryMonitorError(Exception):
+    pass
+
+
+class RendererLimitExceeded(Exception):
+    pass
+
+
+async def renderer_rss_kib(session):
+    """Sample only the disposable Chromium instance's renderer processes on macOS."""
+    info = await session.send("SystemInfo.getProcessInfo")
+    pids = {item["id"] for item in info["processInfo"] if item["type"].lower() == "renderer"}
+    if not pids or any(type(pid) is not int or pid <= 0 for pid in pids):
+        raise MemoryMonitorError("Chromium reported no usable renderer IDs.")
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "/bin/ps", "-p", ",".join(map(str, sorted(pids))), "-o", "pid=,rss=",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), 1)
+        finally:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.wait()
+        readings = {}
+        for line in output.splitlines():
+            pid, rss = map(int, line.split())
+            readings[pid] = rss
+    except (OSError, ValueError, asyncio.TimeoutError) as error:
+        raise MemoryMonitorError("Cannot read renderer memory with macOS ps.") from error
+    if process.returncode or readings.keys() != pids or min(readings.values()) <= 0:
+        raise MemoryMonitorError("Incomplete renderer memory sample.")
+    return sum(readings.values())
+
+
+async def guarded_evaluation(page, script, limit_mib):
+    session = await page.context.browser.new_browser_cdp_session()
+    try:
+        ceiling = await renderer_rss_kib(session) + limit_mib * 1024
+        task = asyncio.create_task(page.evaluate(script))
+        try:
+            while True:
+                await asyncio.wait({task}, timeout=0.15)
+                if await renderer_rss_kib(session) > ceiling:
+                    raise RendererLimitExceeded
+                if task.done():
+                    return task.result()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    finally:
+        await session.detach()
+
+
+RUN_MAIN = '() => cheerpjRunMain("JudgeHarness", "/files/aypc-harness", "run")'
+
+
+async def compile_fixture(page, stage):
+    stage("Java fixture compilation")
+    compiled = await page.evaluate("""
+        async () => {
+            const code = await cheerpjRunMain("JudgeHarness", "/files/aypc-harness", "compile");
+            if (code !== 0) return "internal error";
+            return (await cjFileBlob("/files/status")).slice(0, 64).text();
+        }
+    """)
+    return compiled
+
+
+async def export_fixture(page, stage):
+    status = await compile_fixture(page, stage)
+    if status != "compiled":
+        if status in ("compilation error", "output limit"):
+            return await read_output(page)
+        return {"status": "internal error", "stderr": "Fixture compilation failed."}
+    stage("Java class transfer")
+    manifest = await page.evaluate("""async () => {
+        const file = await cjFileBlob("/files/class-names");
+        return file.size <= 11000 ? file.text() : "";
+    }""")
+    names = manifest.splitlines()
+    if ("Main.class" not in names or len(names) > 64 or len(set(names)) != len(names)
+            or any(not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$]{0,159}[.]class", name) for name in names)):
+        return {"status": "compilation error", "stderr": "Use Main in the default package (maximum 64 classes)."}
+    total = 0
+    classes = []
+    for name in names:
+        encoded = await page.evaluate("""
+            async name => {
+                const file = await cjFileBlob("/files/aypc-classes/" + name);
+                if (file.size > 32768) return null;
+                return btoa(String.fromCharCode(...new Uint8Array(await file.arrayBuffer())));
+            }
+        """, name)
+        try:
+            if not isinstance(encoded, str) or len(encoded) > 43692:
+                raise ValueError
+            data = base64.b64decode(encoded, validate=True)
+            if not data.startswith(bytes.fromhex("cafebabe 0000 003d")) or len(data) > 32768:
+                raise ValueError
+        except ValueError:
+            return {"status": "internal error", "stderr": "Expected bounded Java 17 fixture classes."}
+        total += len(data)
+        if total > 262144:
+            return {"status": "output limit"}
+        classes.append(name + ":" + encoded)
+    return {"status": "compiled", "classes": "\n".join(classes)}
+
+
+async def run_fixture(page, stdin, seconds, stage, *, offline_execution=False, sleep_control=False,
+                      memory_mib=None, classes=None):
+    if classes is None:
+        compiled = await compile_fixture(page, stage)
+    else:
+        stage("fresh Java execution runtime")
+        prepared = await page.evaluate('() => cheerpjRunMain("JudgeHarness", "/files/aypc-harness", "prepare")')
+        if prepared != 0:
+            return {"status": "internal error", "stderr": "Execution runtime preparation failed."}
+        compiled = "compiled"
+    if compiled == "compiled":
+        blocked = 0
+        vendor_requests = 0
+        asset_types = set()
+        denied_ranges = Counter()
+        control_ranges = Counter()
+
+        async def deny_request(route):
+            nonlocal blocked, vendor_requests
+            blocked += 1
+            if route.request.url.startswith(CDN_ORIGIN + "/"):
+                vendor_requests += 1
+                # Classify requests without reporting untrusted URLs, paths or query strings.
+                suffix = PurePosixPath(urlsplit(route.request.url).path).suffix.lower()
+                asset_types.add(suffix if suffix in {".jar", ".js", ".wasm", ".class", ".bin"} else "other")
+                if "range" in route.request.headers:
+                    asset_types.add("byte-range")
+                    # Compare only within this browser. Never persist URLs or request headers.
+                    denied_ranges[route.request.url, route.request.headers["range"]] += 1
+            await route.abort()
+
+        if offline_execution or classes is not None:
+            # Context routes also cover frames. Override the CDN handler before adding stdin.
+            await page.context.route("**/*", deny_request)
+        if classes is not None:
+            stage("offline Java class import")
+            code = await page.evaluate("""
+                async classes => {
+                    cheerpOSAddStringFile("/str/fixture-classes", classes);
+                    return await cheerpjRunMain("JudgeHarness", "/files/aypc-harness", "restore");
+                }
+            """, classes)
+            if code != 0:
+                return {"status": "internal error", "stderr": "Offline class import failed."}
+        stage("Java fixture execution")
+        await page.evaluate('input => { cheerpOSAddStringFile("/str/stdin", input); }', stdin)
+        if sleep_control and offline_execution:
+            stage("offline four-second sleep control")
+            started = monotonic()
+            try:
+                code = await asyncio.wait_for(page.evaluate(RUN_MAIN), timeout=8)
+            except asyncio.TimeoutError:
+                return {"status": "internal error", "stderr":
+                        f"Offline sleep control did not finish in 8s ({blocked} requests blocked)."}
+            control = await read_output(page)
+            if (code != 0 or control.get("status") != "ok" or control.get("stdout") != "awake\n"
+                    or monotonic() - started < 3.9):
+                return {"status": "internal error", "stderr": "Offline sleep control failed."}
+            control_ranges = denied_ranges.copy()
+            denied_ranges.clear()
+            blocked = vendor_requests = 0
+            asset_types.clear()
+            stage("one-second sleep cutoff")
+        try:
+            execution = (guarded_evaluation(page, RUN_MAIN, memory_mib)
+                         if memory_mib is not None else page.evaluate(RUN_MAIN))
+            code = await asyncio.wait_for(execution, timeout=seconds)
+        except RendererLimitExceeded:
+            return {"status": "memory limit"}
+        except MemoryMonitorError as error:
+            return {"status": "internal error", "stderr": str(error)}
+        except asyncio.TimeoutError:
+            message = f"Java run exceeded {seconds:g}s after compilation."
+            if offline_execution:
+                message += f" Blocked {blocked} browser requests, including {vendor_requests} to the CDN."
+                if asset_types:
+                    message += " Request types: " + ", ".join(sorted(asset_types)) + "."
+            # Only the standalone probe has a successful same-input control.
+            # New dependencies or non-range requests still invalidate the measurement.
+            inconclusive = blocked != denied_ranges.total() or not denied_ranges <= control_ranges
+            return {"status": "internal error" if inconclusive else "timeout", "stderr": message}
+        if code != 0:
+            return {"status": "internal error", "stderr": "Harness exited unexpectedly."}
+    elif compiled not in ("compilation error", "output limit"):
+        return {"status": "internal error", "stderr": "Unexpected Java compiler status."}
+    stage("Java result collection")
+    return await read_output(page)
+
+
+async def read_output(page):
+    return await page.evaluate("""
+        async () => {
+            const read = async (name, limit) =>
+                (await cjFileBlob("/files/" + name)).slice(0, limit).text();
+            return { status: await read("status", 64), stdout: await read("stdout", 65537),
+                     stderr: await read("stderr", 8193) };
+        }
+    """)
+
+
+async def execute(assets, chromium, params, *, stage, report, block_cdn=False, offline_execution=False):
     from playwright.async_api import Error as BrowserError, async_playwright
 
     stage("Chromium launch")
@@ -145,6 +360,14 @@ async def execute(assets, chromium, params, *, stage, report, block_cdn=False):
                 message = ("CheerpJ CDN loader unavailable." if assets is None and loader_requested
                            else "CheerpJ loader did not initialize.")
                 return {"status": "internal error", "stderr": message}
+            fresh = await page.evaluate("""() => {
+                const marker = "aypc-fixture-started";
+                if (localStorage.getItem(marker) !== null) return false;
+                localStorage.setItem(marker, "1");
+                return localStorage.getItem(marker) === "1";
+            }""")
+            if not fresh:
+                return {"status": "internal error", "stderr": "Browser fixture storage was reused."}
             try:
                 stage("Java 17 runtime initialization")
                 await page.evaluate('async () => cheerpjInit({ version: 17, status: "none" })')
@@ -152,28 +375,22 @@ async def execute(assets, chromium, params, *, stage, report, block_cdn=False):
                 return {"status": "internal error", "stderr": "CheerpJ Java 17 runtime initialization failed."}
             stage("javac harness compilation")
             compiled = await page.evaluate("""
-                async ({ source, stdin, harness }) => {
+                async ({ source, harness }) => {
                     cheerpOSAddStringFile("/str/JudgeHarness.java", harness);
-                    cheerpOSAddStringFile("/str/Main.java", source);
-                    cheerpOSAddStringFile("/str/stdin", stdin);
+                    if (source !== null) cheerpOSAddStringFile("/str/Main.java", source);
                     return await cheerpjRunMain("com.sun.tools.javac.Main", "",
                         "-proc:none", "-encoding", "UTF-8", "-d", "/files/aypc-harness",
                         "/str/JudgeHarness.java");
                 }
-            """, {**params, "harness": HARNESS.read_text()})
+            """, {"source": params.get("source"), "harness": HARNESS.read_text()})
             if compiled != 0:
                 return {"status": "internal error", "stderr": "Harness compilation failed."}
-            stage("Java fixture compilation and execution")
-            return await page.evaluate("""
-                async () => {
-                    const code = await cheerpjRunMain("JudgeHarness", "/files/aypc-harness");
-                    if (code !== 0) return { status: "internal error", stderr: "Harness exited unexpectedly." };
-                    const read = async (name, limit) =>
-                        (await cjFileBlob("/files/" + name)).slice(0, limit).text();
-                    return { status: await read("status", 64), stdout: await read("stdout", 65537),
-                             stderr: await read("stderr", 8193) };
-                }
-            """)
+            if params.get("compile_only"):
+                return await export_fixture(page, stage)
+            return await run_fixture(page, params["stdin"], params["seconds"], stage,
+                                     offline_execution=offline_execution, sleep_control=params.get("sleep_control", False),
+                                     memory_mib=params["memory"] if params.get("memory_guard") else None,
+                                     classes=params.get("classes"))
         except BrowserError as error:
             detail = str(error).partition("\n")[0][:240]
             return {"status": "internal error", "stderr": f"CheerpJ browser operation failed: {detail}"}
@@ -182,15 +399,35 @@ async def execute(assets, chromium, params, *, stage, report, block_cdn=False):
             await browser.close()
 
 
+async def run_case(assets, chromium, params, **options):
+    if params.get("reviewed") and (not params.get("split") or not params.get("memory_guard")
+                                   or assets is not None or params.get("sleep_control")):
+        return {"status": "internal error"}
+    if not params.get("split"):
+        return await execute(assets, chromium, params, **options)
+    if not options.get("offline_execution"):
+        return {"status": "internal error", "stderr": "Separate browsers require offline execution."}
+    # The first browser exits before the second starts. Pass explicit fields to each.
+    compilation = {"source": params["source"], "compile_only": True}
+    result = await execute(assets, chromium, compilation, **options)
+    if result["status"] != "compiled":
+        return result
+    execution = {key: params[key] for key in ("stdin", "seconds", "memory", "memory_guard")}
+    execution["classes"] = result["classes"]
+    if params.get("sleep_control"):
+        execution["sleep_control"] = True
+    return await execute(assets, chromium, execution, **options)
+
+
 async def main():
     assets_arg, chromium, request, result, *options = sys.argv[1:]
     assets = Path(assets_arg) if assets_arg else None
     result_path = Path(result)
     progress = result_path.with_name("phase")
     diagnostics = result_path.with_name("diagnostic")
-    reply = await execute(assets, Path(chromium), json.loads(Path(request).read_text()),
+    reply = await run_case(assets, Path(chromium), json.loads(Path(request).read_text()),
                           stage=progress.write_text, report=diagnostics.write_text,
-                          block_cdn=options == ["--block-cdn"])
+                          block_cdn="--block-cdn" in options, offline_execution="--offline-execution" in options)
     result_path.write_text(json.dumps(reply))
 
 

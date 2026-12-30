@@ -5,7 +5,7 @@ import { icons } from './components/icons'
 import { api, demo } from './services/api'
 import { signIn, signOut } from './services/session'
 import { duration, parseCases } from './services/utils'
-import { problemData, settingsData, testRow } from './pages/admin'
+import { languageOptions, problemData, settingsData, testRow } from './pages/admin'
 import { actions } from './pages/contest'
 import { render, shell } from './pages/workspace'
 
@@ -48,7 +48,20 @@ async function check(force = false) {
     try {
       const versions = await api<Record<string, { name: string }>>(token, '/judging/status')
       if (view?.e.id !== eventId) return
-      providerStatus = view.e.config.languages.map(k => versions[k]?.name || k + ' unavailable').join(' · ')
+      if (me.worker_mode) {
+        me.worker_languages = Object.keys(versions)
+        const options = document.getElementById('language-options')
+        if (options && view.e.state === 'draft') {
+          const selected = Array.from(options.querySelectorAll<HTMLInputElement>('input:checked'), input => input.value)
+          put(options, languageOptions(me, selected))
+        }
+        const names = (keys: string[]) => keys.map(k => me.languages[k]?.name || k).join(', ')
+        const missing = view.e.config.languages.filter(k => !versions[k])
+        providerStatus = 'Online · ' + names(me.worker_languages)
+        if (missing.length) providerStatus += ' · Offline · ' + names(missing)
+      } else {
+        providerStatus = view.e.config.languages.map(k => versions[k]?.name || k + ' unavailable').join(' · ')
+      }
     } catch (error) {
       if (view?.e.id !== eventId) return
       providerStatus = error instanceof Error ? error.message : 'Provider unavailable'
@@ -263,13 +276,23 @@ async function click(action: string, id: string) {
       break
     }
     case 'inspect': {
-      const detail = await api<{ source: string; verdict: string; results?: unknown[] }>(token, root + '/submissions/' + id)
+      const detail = await api<{ source: string; verdict: string; java_review?: boolean; results?: unknown[] }>(token, root + '/submissions/' + id)
       if (view?.e.id !== e.id) return
       put(dialog, html`<header><h2 id="detail-title">${detail.verdict}</h2><button data-action="close" aria-label="Close">×</button></header>
         <pre>${detail.source}</pre>${detail.results?.map(r => html`<pre>${JSON.stringify(r, null, 2)}</pre>`)}
-        ${e.role !== 'competitor' && html`<div class="actions"><button data-action="rejudge" data-id="${id}">Rejudge</button>
+        ${detail.java_review && html`<p>Approve only trusted, fully reviewed Java 17 console programs. Reject unsafe or unclear code. Approval sends this submission to the organizer’s Mac.</p>
+          <div class="actions"><button class="primary" data-action="approve-java" data-id="${id}">Approve for judging</button>
+          <button class="danger" data-action="reject-java" data-id="${id}">Reject</button></div>`}
+        ${!detail.java_review && e.role !== 'competitor' && !['Pending', 'Rejected'].includes(detail.verdict) && html`<div class="actions"><button data-action="rejudge" data-id="${id}">Rejudge</button>
           <button data-action="report" data-id="${id}">Report test case</button></div>`}`)
       dialog.showModal()
+      break
+    }
+    case 'approve-java': case 'reject-java': {
+      const approve = action === 'approve-java'
+      if (confirm(approve ? 'I reviewed this source and trust it to run on the organizer’s Mac.' : 'Reject this submission without running it?')) {
+        return run('/submissions/' + id + '/java-review', { decision: approve ? 'approve' : 'reject' })
+      }
       break
     }
     case 'rejudge': if (confirm('Replace the verdict and recalculate scores?')) return run('/submissions/' + id + '/rejudge'); break

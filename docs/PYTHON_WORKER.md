@@ -85,31 +85,102 @@ judge_worker/.venv/bin/python -m judge_worker.worker --check \
   --chromium /path/to/chromium
 ```
 
-After the chosen check passes, start the SQLite worker demo described below. Replace `--check` with `--allow-local` and use the same loopback `BACKEND_URL` and `WORKER_SECRET` as the demo setup. Submit `FERRY_FIXTURE` from [cheerpj.py](../judge_worker/cheerpj.py) for Ferry Tickets. The Python handoff and routing tests simulate browser responses. Real Chromium execution and production isolation remain unverified. Use both paths for synthetic local fixtures only.
+After the chosen check passes, start the SQLite worker demo described below. Replace `--check` with `--allow-local` and use the same loopback `BACKEND_URL` and `WORKER_SECRET` as the demo setup. Submit `FERRY_FIXTURE` from [cheerpj.py](../judge_worker/cheerpj.py) for Ferry Tickets. The Python handoff and routing tests simulate browser responses. The original CDN rehearsal passed on the organizer’s Mac. Recheck the updated harness and limits before relying on its behavior. Use both paths for synthetic local fixtures only.
+
+### CheerpJ separate-browser check on Mac
+
+```sh
+judge_worker/.venv/bin/python -m judge_worker.java_rehearsal --split-check
+```
+
+This opt-in check uses the installed CheerpJ 5.1 CDN runner, Java 17, Playwright, Chromium and the Mac memory monitor. No AYPC API or worker secret is needed. The compiler browser receives the fixed source without stdin. The record check transfers Main.class and Main$Pair.class. The driver checks the Java 17 header and a 32 KiB bound per class. After the compiler browser closes, a second browser prepares its trusted harness, blocks new intercepted requests, imports the classes and then receives the synthetic stdin. The test also checks malformed source and a missing loader. The CDN must be reachable during startup.
+
+These two browsers share the trusted Python driver. The execution harness still shares Java runtime state with the fixture. The header check is not bytecode verification. This experiment cannot take arbitrary source or receive live jobs. It does not change the previously tested `--full` flow.
+
+### Combined competition rehearsal (Mac)
+
+From the repository root, with the existing local Python WASI runtime, LLVM toolchain, frontend dependencies, backend and worker environments, Playwright and Chromium installed, run
+
+```sh
+judge_worker/.venv/bin/python -m judge_worker.java_rehearsal --full
+```
+
+This includes the memory and offline execution checks described below. It requires the CheerpJ CDN for startup and compilation. It never connects to a deployed AYPC API. The generated loopback site and SQLite database are temporary. Do not use real submissions or private test data.
+
+The student browser uploads a deliberately incorrect Python answer followed by correct Java, Python, C17 and C++17 solutions to Ferry Tickets. Each real worker claim must match the current built-in fixture and one of the two seeded inputs. The run checks the public freeze against the administrator's score, access denials, Python rejudging, duplicate scoring, late submission rejection, publication, CSV export and the final leaderboard. Admin actions use the temporary API. Expect Redstone Rovers in first place with 100 points and one solve. The Java-only commands below remain available.
+
+Each Java browser checks for a previous local storage marker. Its harness refuses an existing class directory or verdict before compiling the fixture. These checks detect some accidental state reuse. They do not prove isolation from arbitrary code.
+
+### Automated Java portal rehearsal (Mac)
+
+From the repository root with the backend and worker virtual environments, frontend dependencies, Playwright and Chromium headless shell under `judge_worker/.venv/browsers` installed, run
+
+```sh
+judge_worker/.venv/bin/python -m judge_worker.java_rehearsal
+```
+
+This requires internet access to the CheerpJ CDN. The command builds a temporary portal, runs the standalone CDN checks and starts one disposable loopback server on a random port with fresh SQLite data. A headless browser chooses the student demo account and uploads the built-in Java source for Ferry Tickets through the editor. The worker runs two cases with the normal 45-second deadline per case. The test checks that the UI shows Accepted, 2/2, first place, 100 points and one solve, then shuts down the site. A pass covers this trusted fixture only. Keep CheerpJ disabled for real competitions.
+
+The rehearsal also checks a 65,537-byte stdout fixture and a sleeping fixture. They are unavailable to queue callers. The harness bounds stdout at 64 KiB and stderr and compiler diagnostics at 8 KiB each. The driver injects synthetic stdin after compilation and times the Java run call separately using the configured wall time. It includes Java startup overhead. The outer browser deadline still applies. Both local and CDN modes now reject unapproved source/input pairs.
+
+To test whether the runtime can run without further asset requests, use
+
+```sh
+judge_worker/.venv/bin/python -m judge_worker.java_rehearsal --offline-execution
+```
+
+This still loads the CDN for compilation. The harness warms up Scanner, reflection and Thread.sleep using fixed synthetic data before compiling Main. A 10 ms sleep must print `awake` within one second. In a separate browser the four-second sleep must finish offline within eight seconds and print `awake`. Only then does the rehearsal repeat that same input with the one-second cutoff. Blocked CDN byte ranges are compared in memory against that successful control, including request counts. Any new range, extra retry or non-range request makes a timeout inconclusive. Queue jobs never use this exception. Diagnostics omit URLs. Before adding stdin the driver installs a deny-all request handler for the browser context. A failure can indicate lazy runtime loads or a wall timeout. Compare with the default rehearsal to distinguish a request dependency. A pass only covers these fixtures and intercepted requests. See [security limits](SECURITY.md).
+
+### Mac memory rehearsal
+
+```sh
+judge_worker/.venv/bin/python -m judge_worker.java_rehearsal --offline-execution --memory-guard
+```
+
+Before starting the site, the rehearsal checks a blank Chromium page with a small calculation and a fixed 24 MiB browser allocation against an 8 MiB growth threshold. Expect `Renderer memory check passed.` before the regular checks. A failed preflight stops the rehearsal. This is a browser allocation test, not a Java heap test.
+
+The opt-in monitor uses the disposable browser's DevTools process list and macOS `/bin/ps` for renderer IDs and resident memory only. Immediately before the timed Java call it measures aggregate renderer RSS. It samples roughly every 150 ms and at completion. Growth over the problem's memory allowance cancels the evaluation, discards output and triggers browser shutdown. Missing measurements are infrastructure failures. The monitor adds some overhead to the timed run. No extra package or elevated permission is required. Do not disable sandboxing if the monitor fails.
 
 ## 2. Enable worker judging on the site
 
-1. Finish any existing Judge0 jobs before switching the deployment. Keep the first Python event in Draft during setup.
-2. Run [002_worker_heartbeat.sql](../supabase/migrations/002_worker_heartbeat.sql) and [003_worker_languages.sql](../supabase/migrations/003_worker_languages.sql), in that order, once in your existing Supabase project's SQL Editor. They create protected worker capability heartbeats. Your existing Supabase credentials cover them.
+1. Finish any existing Judge0 jobs before switching the deployment. Keep the first event in Draft during setup. Finish any pending Java jobs before upgrading. Hosted worker mode defaults to Java off. The opt-in reviewed mode below uses CheerpJ. The separate Java WASI adapter remains local.
+2. If not already applied, run [002_worker_heartbeat.sql](../supabase/migrations/002_worker_heartbeat.sql) and [003_worker_languages.sql](../supabase/migrations/003_worker_languages.sql), in that order, once in your existing Supabase project's SQL Editor. They create protected worker capability heartbeats. Your existing Supabase credentials cover them.
 3. In `aypc-api`, set `JUDGE_PROVIDER=worker` in Production. Generate a secret with `openssl rand -hex 32`, save it privately, and add that exact value as the Sensitive Production variable `WORKER_SECRET`. Redeploy `aypc-api` and `aypc-web` from the code version that includes the worker.
 4. For an existing draft, open **Setup** and save the settings to select the languages that appear in **Judge → Check**. For a new event in worker mode, Python is the default. C and C++ only appear after a worker passes their startup checks. Leave Java disabled until verified. Each account can exist without joining a competition; only assigned or approved team members can submit. For each problem, save private test inputs and expected outputs. A reference solution is optional.
 
 ## 3. Start and verify the worker
 
-Use the Mac’s default zsh shell from the repository root.
+From the repository root, use the verified **backend** production origin from your Vercel project (HTTPS with no path). Check that this is the exact origin of the frontend's PUBLIC_API_URL without the trailing /api/v1 before entering the worker secret. Never use a preview URL supplied by another person. Do not paste the secret into a command or chat.
 
 ```zsh
-export BACKEND_URL=https://aypc-api.vercel.app
-read -rs 'WORKER_SECRET?AYPC worker secret: '
-printf '\n'
-export WORKER_SECRET
-judge_worker/.venv/bin/python -m judge_worker.worker
+read 'AYPC_API?Verified HTTPS API origin: '
+judge_worker/.venv/bin/python -m judge_worker.worker --site "$AYPC_API" --llvm judge_worker/.llvm --preflight
 ```
 
-For the local C/C++ installation, add `--llvm judge_worker/.llvm` to the command. The worker verifies the toolchain before advertising `c` and `cpp`. Omit the option when using Python only.
+The worker runs its local sandbox checks first, then prompts privately for WORKER_SECRET. Preflight checks the new endpoint, authentication, worker mode, non-demo response and read access to the queue and heartbeat columns. It does not advertise online status, read test inputs, claim jobs or verify database write permissions. A 404 usually means an old backend deployment or wrong origin. A 403 means to verify the secret and deployment access. A 409 means to check JUDGE_PROVIDER.
 
-In AYPC, go to the draft’s **Overview → Judge → Check**. You should see **Python 3 (AYPC WebAssembly worker)**.
+When ready to handle real queued jobs on this backend, start the worker in that terminal. It repeats the checks and asks for the secret again.
+
+```zsh
+judge_worker/.venv/bin/python -m judge_worker.worker --site "$AYPC_API" --llvm judge_worker/.llvm
+```
+
+Omit `--llvm judge_worker/.llvm` from both commands for Python alone. The existing BACKEND_URL and WORKER_SECRET environment workflow remains available without `--site`.
+
+In the admin portal, open **Setup → Provider → Check**. Confirm the connected languages, select the ones you want under Languages and save. The list refreshes without clearing other draft edits. Only a running worker advertises support. Start with a controlled staging event and synthetic fixtures before inviting participants. The worker may claim jobs from any event on the connected backend.
 
 Stop the worker with Ctrl+C. During an outage jobs remain in the database. An interrupted job becomes available again after its lease expires. Use a trusted Mac account and keep the worker secret private. Wasmtime limits guest memory, execution time and output. Python receives read access only to its standard library. The C/C++ compiler receives read-only toolchain files and a temporary writable work directory with a monitored size cap. The resulting program runs in a new store with no mounted files. Wasmtime and compiler modules are security dependencies. Use a separate, minimally privileged Mac account for real contests. The worker compiles C/C++ once for every test case, which is safe for the MVP but adds judging time. WASI Python and C/C++ do not provide every feature of desktop runtimes.
 
 For a SQLite dry run, start the backend with `APP_ENV=development LOCAL_DEMO=1 JUDGE_PROVIDER=worker` and the same `WORKER_SECRET`. Use a newly initialized demo database, set `BACKEND_URL=http://127.0.0.1:8000`, and pass `--allow-local` to the worker. Production always uses HTTPS.
+
+## 4. Reviewed Java on the hosted site
+
+This experimental option is for trusted, individually reviewed console programs. It does not provide unattended isolation of untrusted Java. Use a staging deployment with synthetic data until the browser path and residual risks have been reviewed. Keep the CheerpJ logo and meet the vendor's licence conditions.
+
+1. Deploy both updated projects. The backend needs `JUDGE_PROVIDER=worker`, a private `WORKER_SECRET`, and `JAVA_REVIEW_ENABLED=1`. Redeploy after changes. This uses the existing submissions, audit and heartbeat tables through migration 003.
+2. On the Mac with the existing Python, C/C++ and CheerpJ setup, run `sh scripts/start-site-worker.sh`. Supply the verified backend HTTPS origin without /api/v1 and enter the secret privately. The worker checks its runtimes and the API before claiming work. Append `--preflight` to exit before claiming. No additional API keys are required.
+3. In a draft, open **Setup → Provider → Check**, select Java and save. Java uploads must use Main.java in the default package. The class transfer accepts up to 64 ASCII class filenames, 32 KiB per class and 256 KiB total.
+4. Open **Submissions → Awaiting review**. An administrator must inspect the complete program before approval. Reject anything unclear, obfuscated or unsafe. Only approve trusted console programs using ordinary stdin and stdout. Approval queues one job per case. The Mac returns output and the backend compares it and updates scores. Rejected submissions never run. Resolve pending reviews before publication.
+5. Finish active jobs before disabling this option. Stop the worker with Ctrl+C. For Python/C/C++ only, use section 3.
+
+The browser runner obtains the hosted runtime over the network. The compiler browser receives source without private stdin. The second browser blocks new intercepted requests before importing classes and stdin. Expected answers remain on the backend. A slow browser launch can exceed the 65-second worker deadline and trigger retries. See [security limitations](SECURITY.md).

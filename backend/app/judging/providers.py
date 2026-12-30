@@ -121,5 +121,9 @@ def provider() -> Provider:
     return Judge0Provider()
 
 
+def reviewed_java_enabled():
+    return os.getenv("JAVA_REVIEW_ENABLED") == "1" and worker_mode() and not local()
+
+
 def worker_mode() -> bool:
     return os.getenv("JUDGE_PROVIDER") == "worker"

@@ -5,9 +5,9 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from app.db import limit, local, require, transaction, uid
 from app.judging import worker
-from app.judging.providers import LANGUAGES, MockJudgeProvider, provider, worker_mode
-from app.judging.queue import enqueue, submit
-from app.schemas import Answer, Join, Notice, Problem, Question, Submission, Team
+from app.judging.providers import LANGUAGES, MockJudgeProvider, provider, reviewed_java_enabled, worker_mode
+from app.judging.queue import enqueue, review_java, submit
+from app.schemas import Answer, JavaReview, Join, Notice, Problem, Question, Submission, Team
 from app.security import event, identity
 from app.services import management
 
@@ -22,7 +22,7 @@ def me(user=Depends(identity)):
         with transaction() as db:
             enabled = list(worker.languages(db, require_online=False))
     return {**user, "languages": LANGUAGES, "demo": local(), "mock": isinstance(provider(), MockJudgeProvider),
-            "worker_mode": worker_mode(), "worker_languages": enabled}
+            "reviewed_java": reviewed_java_enabled(), "worker_mode": worker_mode(), "worker_languages": enabled}
 
 
 @router.get("/competitions", tags=["Competitions"])
@@ -96,11 +96,18 @@ def inspect(sid: str, e=Depends(event)):
     s = e.db.need("select * from submissions where competition_id=? and id=?", e.id, sid)
     require(e.admin or (s["team_id"] and (e.staff or (e.team and s["team_id"] == e.team["id"]))))
     data = {"source": s["source"], "verdict": s["verdict"]}
+    if e.admin and s["language"] == "java" and s["verdict"] == "Pending":
+        data["java_review"] = True
     if e.staff:
         data["results"] = [{**r, "details": json.loads(r["details"])} for r in e.db.rows("""select t.position,t.stdin,
             t.expected,r.details,r.attempt from submission_test_results r join test_cases t on t.id=r.case_id
             where r.submission_id=? order by r.attempt desc,t.position""", sid)]
     return data
+
+
+@contest.post("/submissions/{sid}/java-review", tags=["Submissions"])
+def approve_java(sid: str, data: JavaReview, e=Depends(event)):
+    review_java(e, sid, data.decision)
 
 
 @contest.post("/submissions/{sid}/rejudge", tags=["Submissions"])
@@ -109,6 +116,12 @@ def rejudge(sid: str, e=Depends(event)):
     limit(e.db, "rejudge:" + e.user["id"], 30)
     s = e.db.need("select * from submissions where id=? and competition_id=?", sid, e.id)
     require(e.admin or s["team_id"])
+    if s["language"] == "java":
+        require(s["verdict"] not in ("Pending", "Rejected"), "Review required", 409)
+        if worker_mode() and not local():
+            require(reviewed_java_enabled() and e.db.get(
+                "select 1 from audit_logs where competition_id=? and action='java_approve' and target=?", e.id, sid),
+                "Reviewed Java approval required", 409)
     enqueue(e, sid, s["problem_id"], s["attempt"] + 1)
     e.audit("rejudge", sid)
 
