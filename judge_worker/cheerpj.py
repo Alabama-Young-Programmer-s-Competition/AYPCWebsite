@@ -7,7 +7,7 @@ import sys
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import monotonic
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from .sandbox import Result, STDERR_LIMIT, STDOUT_LIMIT
@@ -44,6 +44,18 @@ CDN_FIXTURES = {
     (FERRY_FIXTURE.rstrip(), "1 5"),
     (INVALID, ""),
 }
+
+
+def cleanup_scratch(scratch):
+    # Chromium can finish writing its profile just after the driver exits.
+    for delay in (0, 0.1, 0.25, 0.5):
+        sleep(delay)
+        try:
+            scratch.cleanup()
+        except OSError:
+            continue
+        return
+    print("CheerpJ could not fully remove its temporary browser profile.", file=sys.stderr)
 
 
 def require_loopback(origin):
@@ -86,7 +98,7 @@ class CheerpJDemo:
     def run(self, source, stdin, seconds, memory):
         return self._run(source, stdin, seconds, memory)
 
-    def _run(self, source, stdin, seconds, memory, *, block_cdn=False):
+    def _run(self, source, stdin, seconds, memory, *, block_cdn=False, deadline=45):
         # The demo has no OS memory cap. Limit it to the reviewed fixtures.
         source = source.rstrip()
         if source not in (FIXTURE.rstrip(), FERRY_FIXTURE.rstrip(), INVALID):
@@ -102,7 +114,9 @@ class CheerpJDemo:
         if source != INVALID and (len(values) != 2 or any(len(v) > 10 for v in values)):
             return Result("runtime error", stderr="The demo fixture expects two small integers.")
         started = monotonic()
-        with TemporaryDirectory(prefix="aypc-cheerpj-") as directory:
+        temporary = TemporaryDirectory(prefix="aypc-cheerpj-")
+        try:
+            directory = temporary.name
             scratch = Path(directory)
             request = scratch / "request.json"
             result = scratch / "result.json"
@@ -118,9 +132,22 @@ class CheerpJDemo:
                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                       stderr=subprocess.DEVNULL) as child:
                     try:
-                        code = child.wait(timeout=45)
+                        code = child.wait(timeout=deadline)
                     except subprocess.TimeoutExpired:
-                        return Result("internal error", stderr="CheerpJ demo exceeded its browser deadline.")
+                        try:
+                            with (scratch / "phase").open() as progress:
+                                phase = progress.read(120).strip()
+                        except OSError:
+                            phase = "browser startup"
+                        try:
+                            with (scratch / "diagnostic").open() as diagnostic:
+                                detail = diagnostic.read(256).strip()
+                        except OSError:
+                            detail = ""
+                        message = f"CheerpJ timed out after {deadline}s during {phase}."
+                        if detail:
+                            message += f" Last browser diagnostic: {detail}"
+                        return Result("internal error", stderr=message)
                     finally:
                         if child.poll() is None:
                             try:
@@ -133,12 +160,15 @@ class CheerpJDemo:
                 return read_result(result, monotonic() - started)
             except (OSError, ValueError, RecursionError):
                 return Result("internal error", stderr="Invalid or missing browser result.")
+        finally:
+            cleanup_scratch(temporary)
 
-    def check(self):
-        correct = self.run(FIXTURE, "31 11\n", 3, 128)
+    def check(self, *, standalone=False):
+        options = {"deadline": 150} if standalone and self.assets is None else {}
+        correct = self._run(FIXTURE, "31 11\n", 3, 128, **options)
         if (correct.status, correct.stdout) != ("ok", "42\n"):
             raise RuntimeError(f"CheerpJ demo check failed ({correct.status}): {correct.stderr}")
-        invalid = self.run(INVALID, "", 3, 128)
+        invalid = self._run(INVALID, "", 3, 128, **options)
         if invalid.status != "compilation error":
             raise RuntimeError(f"CheerpJ demo syntax check failed ({invalid.status}): {invalid.stderr}")
         if self.assets is None:

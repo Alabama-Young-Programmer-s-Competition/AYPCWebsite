@@ -25,7 +25,7 @@ LOGOS = {f"/cheerpj-logo-{variant}.png" for variant in ("light", "dark")}
 MAX_ASSET_SIZE = 128 * 1024 * 1024
 
 
-async def serve_asset(route, assets, *, block_cdn=False):
+async def serve_asset(route, assets, *, block_cdn=False, report=lambda message: None):
     url = urlsplit(route.request.url)
     origin = f"{url.scheme}://{url.netloc}"
     if route.request.method not in ("GET", "HEAD"):
@@ -36,8 +36,14 @@ async def serve_asset(route, assets, *, block_cdn=False):
             await route.fulfill(status=503, body="Synthetic CDN outage")
             return
         # Fetch directly from the vendor and do not follow redirects.
-        response = await route.fetch(max_redirects=0, timeout=15000)
+        options = {"max_redirects": 0, "timeout": 15000}
+        if route.request.headers.get("range"):
+            # Byte offsets refer to the raw runtime file, not a compressed representation.
+            options["headers"] = {**route.request.headers, "accept-encoding": "identity"}
+        response = await route.fetch(**options)
         try:
+            if response.status >= 300:
+                report(f"CDN HTTP {response.status} for {url.path[:140]}")
             if 300 <= response.status < 400:
                 await route.abort()
             else:
@@ -51,8 +57,10 @@ async def serve_asset(route, assets, *, block_cdn=False):
     if url.path == "/":
         loader = CDN_LOADER if assets is None else "/runtime/loader.js"
         connect = f"'self' {CDN_ORIGIN}" if assets is None else "'self'"
+        # The hosted Java runtime loads a vendor frame during javac startup.
+        frames = CDN_ORIGIN if assets is None else "'none'"
         await route.fulfill(body=PAGE.format(loader=loader), content_type="text/html", headers={
-            "Content-Security-Policy": f"connect-src {connect}; form-action 'none'; object-src 'none'; frame-src 'none'",
+            "Content-Security-Policy": f"connect-src {connect}; form-action 'none'; object-src 'none'; frame-src {frames}",
             "Referrer-Policy": "no-referrer",
         })
         return
@@ -93,11 +101,17 @@ async def serve_asset(route, assets, *, block_cdn=False):
                         content_type=mimetypes.guess_type(path)[0] or "application/octet-stream")
 
 
-async def execute(assets, chromium, params, *, block_cdn=False):
+async def execute(assets, chromium, params, *, stage, report, block_cdn=False):
     from playwright.async_api import Error as BrowserError, async_playwright
 
+    stage("Chromium launch")
     async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(executable_path=str(chromium), chromium_sandbox=True)
+        try:
+            browser = await playwright.chromium.launch(executable_path=str(chromium), chromium_sandbox=True,
+                                                       timeout=15000)
+        except BrowserError as error:
+            detail = str(error).partition("\n")[0][:240]
+            return {"status": "internal error", "stderr": f"Chromium launch failed: {detail}"}
         try:
             context = await browser.new_context(service_workers="block", accept_downloads=False)
             loader_requested = False
@@ -107,8 +121,10 @@ async def execute(assets, chromium, params, *, block_cdn=False):
                 if route.request.url == CDN_LOADER:
                     loader_requested = True
                 try:
-                    await serve_asset(route, assets, block_cdn=block_cdn)
+                    await serve_asset(route, assets, block_cdn=block_cdn, report=report)
                 except BrowserError:
+                    if urlsplit(route.request.url).netloc == urlsplit(CDN_ORIGIN).netloc:
+                        report("CDN request failed for " + urlsplit(route.request.url).path[:140])
                     await route.abort()
 
             await context.route("**/*", route_asset)
@@ -117,41 +133,65 @@ async def execute(assets, chromium, params, *, block_cdn=False):
 
             await context.route_web_socket("**/*", close_socket)
             page = await context.new_page()
-            await page.goto(ORIGIN)
+            page.on("pageerror", lambda error: report("Browser error: " + str(error).split("\n")[0][:160]))
+            def report_console(message):
+                if message.type == "error" and not message.text.startswith("Failed to load resource"):
+                    report("Browser console: " + message.text.partition("\n")[0][:160])
+
+            page.on("console", report_console)
+            stage("runner page and loader")
+            await page.goto(ORIGIN, wait_until="domcontentloaded")
             if not await page.evaluate("typeof cheerpjInit === 'function'"):
                 message = ("CheerpJ CDN loader unavailable." if assets is None and loader_requested
                            else "CheerpJ loader did not initialize.")
                 return {"status": "internal error", "stderr": message}
             try:
+                stage("Java 17 runtime initialization")
                 await page.evaluate('async () => cheerpjInit({ version: 17, status: "none" })')
             except BrowserError:
                 return {"status": "internal error", "stderr": "CheerpJ Java 17 runtime initialization failed."}
-            return await page.evaluate("""
+            stage("javac harness compilation")
+            compiled = await page.evaluate("""
                 async ({ source, stdin, harness }) => {
                     cheerpOSAddStringFile("/str/JudgeHarness.java", harness);
                     cheerpOSAddStringFile("/str/Main.java", source);
                     cheerpOSAddStringFile("/str/stdin", stdin);
-                    const compiled = await cheerpjRunMain("com.sun.tools.javac.Main", "",
-                        "-proc:none", "-d", "/files/", "/str/JudgeHarness.java");
-                    if (compiled !== 0) return { status: "internal error", stderr: "Harness compilation failed." };
-                    const code = await cheerpjRunMain("JudgeHarness", "/files/");
+                    return await cheerpjRunMain("com.sun.tools.javac.Main", "",
+                        "-proc:none", "-encoding", "UTF-8", "-d", "/files/aypc-harness",
+                        "/str/JudgeHarness.java");
+                }
+            """, {**params, "harness": HARNESS.read_text()})
+            if compiled != 0:
+                return {"status": "internal error", "stderr": "Harness compilation failed."}
+            stage("Java fixture compilation and execution")
+            return await page.evaluate("""
+                async () => {
+                    const code = await cheerpjRunMain("JudgeHarness", "/files/aypc-harness");
                     if (code !== 0) return { status: "internal error", stderr: "Harness exited unexpectedly." };
                     const read = async (name, limit) =>
                         (await cjFileBlob("/files/" + name)).slice(0, limit).text();
                     return { status: await read("status", 64), stdout: await read("stdout", 65537),
                              stderr: await read("stderr", 8193) };
                 }
-            """, {**params, "harness": HARNESS.read_text()})
+            """)
+        except BrowserError as error:
+            detail = str(error).partition("\n")[0][:240]
+            return {"status": "internal error", "stderr": f"CheerpJ browser operation failed: {detail}"}
         finally:
+            stage("Chromium shutdown")
             await browser.close()
 
 
 async def main():
     assets_arg, chromium, request, result, *options = sys.argv[1:]
     assets = Path(assets_arg) if assets_arg else None
+    result_path = Path(result)
+    progress = result_path.with_name("phase")
+    diagnostics = result_path.with_name("diagnostic")
     reply = await execute(assets, Path(chromium), json.loads(Path(request).read_text()),
+                          stage=progress.write_text, report=diagnostics.write_text,
                           block_cdn=options == ["--block-cdn"])
-    Path(result).write_text(json.dumps(reply))
+    result_path.write_text(json.dumps(reply))
 
 
 if __name__ == "__main__":

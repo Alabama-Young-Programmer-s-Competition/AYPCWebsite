@@ -93,7 +93,7 @@ def main():
             if not args.check:
                 require_loopback(os.getenv("BACKEND_URL", ""))
             browser = CheerpJDemo(args.cheerpj_assets, args.chromium)
-            browser.check()
+            browser.check(standalone=args.check)
             if args.check:
                 print("CheerpJ Java demo checks passed.", flush=True)
                 return

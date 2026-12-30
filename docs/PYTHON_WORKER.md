@@ -68,7 +68,9 @@ The experimental CheerpJ adapter starts a disposable Chromium session for each t
 
 Both modes require Playwright in the worker's virtual environment and a Chromium executable. The runner page displays the supplied CheerpJ wordmark on both light and dark backgrounds.
 
-**CDN mode.** Use the [official CheerpJ 5.1 loader](https://cheerpj.com/docs/changelog) with Java 17. Outbound browser requests are limited to GET and HEAD requests to the vendor's runtime origin, with redirects and WebSockets blocked. The runner also restricts stdin to the built-in synthetic test inputs. The check verifies exact stdout for `31 11`, rejects malformed Java, and simulates a missing loader before any Java runs.
+**CDN mode.** Use the [official CheerpJ 5.1 loader](https://cheerpj.com/docs/changelog) with Java 17. Only the CDN demo permits a runtime frame from `https://cjrtnc.leaningtech.com` during compiler startup. Outbound browser requests are limited to GET and HEAD requests to the vendor's runtime origin, with redirects and WebSockets blocked. The runner also restricts stdin to the built-in synthetic test inputs. The check verifies exact stdout for `31 11`, rejects malformed Java, and simulates a missing loader before any Java runs.
+
+Standalone `--check` allows 150 seconds per Java fixture on a cold browser start. Queue jobs still have the 45-second deadline. Timeout errors identify the phase that was running.
 
 ```sh
 judge_worker/.venv/bin/python -m judge_worker.worker --check \
