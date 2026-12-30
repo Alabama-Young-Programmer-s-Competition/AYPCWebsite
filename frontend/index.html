@@ -3,59 +3,35 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101c32">
-  <title>AYPC · Alabama Young Programmer's Competition</title>
+  <title><!-- title --></title>
   <link rel="stylesheet" href="/style.css">
-  <link rel="stylesheet" href="/main.css">
-  <script type="module" src="/main.js"></script>
+  <script type="module" src="/site.js"></script>
+  <!-- portal-assets -->
 </head>
 <body>
-  <main id="login" class="login">
-    <div>
-      <div class="brand"><span><i data-lucide="code-xml"></i></span>AYPC</div>
-      <h1>Alabama Young Programmer's Competition</h1>
-      <div id="demo-users" hidden></div>
-      <form id="credentials">
-        <label>Email<input type="email" name="email" required autocomplete="email"></label>
-        <label>Password<input type="password" name="password" required minlength="8" autocomplete="current-password"></label>
-        <button class="primary wide" type="submit">Sign in</button>
-        <button class="link" type="button" data-action="signup">Create account</button>
-      </form>
-      <p role="status" id="login-status"></p>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+  <header class="site-header">
+    <div class="site-width site-header-inner">
+      <a class="site-brand" href="/" aria-label="AYPC home">AYPC</a>
+      <nav class="site-nav" aria-label="Main navigation">
+        <a href="/"<!-- home-current -->>Home</a>
+        <a href="/#registration">Registration</a>
+        <a href="/#contest-guide">Contest guide</a>
+        <a class="portal-link" href="/portal/"<!-- portal-current -->>Competition portal</a>
+      </nav>
+      <button class="theme-toggle" type="button" aria-label="Dark mode" aria-pressed="false" hidden>Dark mode</button>
     </div>
-  </main>
-  <div class="shell" id="portal" hidden>
-    <button class="shade" aria-label="Close navigation" data-action="menu" hidden></button>
-    <aside>
-      <div class="brand"><span><i data-lucide="code-xml"></i></span>AYPC</div>
-      <small>Competition</small>
-      <select id="competitions" aria-label="Choose competition"></select>
-      <button class="add" data-action="create" hidden><i data-lucide="plus"></i>New competition</button>
-      <small id="nav-label">Workspace</small>
-      <nav aria-label="Workspace"></nav>
-      <div class="account">
-        <b id="initials"></b><div class="truncate"><span id="email"></span><p id="role"></p></div>
-        <button aria-label="Sign out" data-action="exit"><i data-lucide="log-out"></i></button>
-      </div>
-    </aside>
-    <div class="body">
-      <header class="top">
-        <button class="mobile" aria-label="Open navigation" data-action="menu"><i data-lucide="menu"></i></button>
-        <span class="crumb">Workspace <i data-lucide="chevron-right"></i><strong id="section"></strong></span>
-        <div class="flex-1"></div>
-        <span class="timer" hidden><i data-lucide="clock"></i><span id="timer-caption"></span><b id="time"></b></span>
-        <button aria-label="Toggle theme" data-action="theme"><i data-lucide="moon"></i></button>
-        <button aria-label="Messages" data-go="Messages"><i data-lucide="bell"></i><i id="unread" class="dot" hidden></i></button>
-      </header>
-      <main>
-        <div class="demo" hidden></div>
-        <p class="error" id="error" role="alert"></p>
-        <div class="heading" id="heading"></div>
-        <div id="page">Loading workspace…</div>
-      </main>
+  </header>
+  <!-- content -->
+  <footer class="site-footer">
+    <div class="site-width site-footer-inner">
+      <p>Alabama Young Programmer's Competition</p>
+      <nav aria-label="Footer navigation">
+        <a href="/#announcements">Announcements</a>
+        <a href="/#contest-guide">Contest guide</a>
+        <a href="/portal/">Competition portal</a>
+      </nav>
     </div>
-  </div>
-  <dialog id="detail"></dialog>
-  <div class="toast" role="status" hidden><span></span><button aria-label="Dismiss" data-action="dismiss">×</button></div>
+  </footer>
 </body>
 </html>

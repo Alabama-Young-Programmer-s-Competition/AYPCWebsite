@@ -11,6 +11,9 @@ import { render, shell } from './pages/workspace'
 
 const picker = el<HTMLSelectElement>('#competitions')
 const dialog = el<HTMLDialogElement>('#detail')
+const sidebar = el('#workspace-sidebar')
+const menu = el('.mobile')
+const shade = el('.shade')
 const title = "Alabama Young Programmer's Competition"
 let token = '', root = '', serial = 0, clockStart = 0, toastTimer = 0
 let me: Profile
@@ -105,8 +108,10 @@ async function go(page: string) {
   const problem = page.startsWith('Edit/') && pid !== 'new' ? await api<Problem>(token, root + '/problems/' + pid + '/tests') : undefined
   if (!view || w.e.id !== view.e.id) return
   view = { ...view, page, problem, offset: 0, history: [] }
-  el('aside').classList.remove('open')
-  el('.shade').hidden = true
+  if (sidebar.classList.contains('open')) {
+    setMenu(false)
+    menu.focus()
+  }
   draw()
   window.scrollTo(0, 0)
 }
@@ -171,12 +176,21 @@ async function submitForm(form: HTMLFormElement, copy: boolean) {
   }
 }
 
+function setMenu(open: boolean) {
+  sidebar.classList.toggle('open', open)
+  shade.hidden = !open
+  menu.setAttribute('aria-expanded', String(open))
+}
+
 async function click(action: string, id: string) {
   switch (action) {
-    case 'theme':
-      localStorage.theme = document.documentElement.classList.toggle('dark') ? 'dark' : 'light'
-      editor?.theme(); return
-    case 'menu': el('.shade').hidden = !el('aside').classList.toggle('open'); return
+    case 'menu': {
+      const open = !sidebar.classList.contains('open')
+      setMenu(open)
+      if (open) picker.focus()
+      else menu.focus()
+      return
+    }
     case 'exit': return signOut()
     case 'dismiss': el('.toast').hidden = true; return
     case 'close': dialog.close(); return
@@ -284,7 +298,13 @@ el('#page').addEventListener('submit', ev => {
 document.addEventListener('change', ev => {
   if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLSelectElement) void change(ev.target).catch(notify)
 })
-document.documentElement.classList.toggle('dark', localStorage.theme === 'dark')
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape' && sidebar.classList.contains('open') && menu.getClientRects().length && !dialog.open) {
+    setMenu(false)
+    menu.focus()
+  }
+})
+document.addEventListener('themechange', () => editor?.theme())
 let openingSession = false
 signIn(next => {
   token = next
@@ -302,4 +322,4 @@ setInterval(tick, 500)
 setInterval(() => {
   if (!document.hidden && !busy) void refresh().catch(err => { el('#error').textContent = String(err) })
 }, 1000 * (demo ? 4 : 12))
-setInterval(() => { if (me?.demo && !me.python_worker) void api(token, '/judging/reconcile', 'POST').catch(notify) }, 2000)
+setInterval(() => { if (me?.demo && !me.worker_mode) void api(token, '/judging/reconcile', 'POST').catch(notify) }, 2000)

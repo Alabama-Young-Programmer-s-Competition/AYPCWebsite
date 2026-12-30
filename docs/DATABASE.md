@@ -11,7 +11,7 @@ Apply the SQL migrations in numerical order. Keep subsequent changes in numbered
 | problems, problem_divisions, test_cases | Public statement document, separate reference fields and private ordered case rows. The problem save transaction refreshes both the assignment links and document. |
 | submissions | Original author, team, source, problem, server timestamp, request key, generation and current verdict. A null team denotes reference validation. |
 | judging_jobs, submission_test_results | One outstanding job per generation and case. Result uniqueness and a lease guard reject duplicates. Old generations remain for review. |
-| judge_worker_heartbeat | Timestamp of the latest authenticated Python worker poll. This table is private to the API. |
+| judge_worker_heartbeat, judge_worker_languages | Private authenticated worker liveness and per-language capability timestamps. |
 | announcements, clarification_requests | Notices, team questions, shared replies and private staff reports. |
 | audit_logs, rate_limits | Staff and membership changes plus expiring request counters. |
 

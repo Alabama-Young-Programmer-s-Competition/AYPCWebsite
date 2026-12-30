@@ -16,7 +16,7 @@ class NoRedirects(HTTPRedirectHandler):
 
 
 class WorkerAPI:
-    def __init__(self, origin, secret, allow_local=False):
+    def __init__(self, origin, secret, allow_local=False, languages=("python",)):
         url = urlsplit(origin)
         trusted_scheme = url.scheme == "https" or (
             allow_local and url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
@@ -28,6 +28,7 @@ class WorkerAPI:
             raise ValueError("Set WORKER_SECRET to the same secret as the backend, at least 32 characters.")
         self.base = origin.rstrip("/") + "/api/v1/judging/worker"
         self.secret = secret
+        self.languages = tuple(languages)
         self.http = build_opener(NoRedirects())
 
     def post(self, path, payload):
@@ -41,12 +42,16 @@ class WorkerAPI:
         return json.loads(body)
 
 
-def work_once(api, sandbox):
-    job = api.post("/claim", {})
+def work_once(api, sandboxes):
+    job = api.post("/claim", {"languages": list(api.languages)})
     if job is None:
         return False
     try:
-        outcome = sandbox.run(job["source"], job["stdin"], job["seconds"], job["memory"])
+        sandbox = sandboxes[job.get("language", "python")]
+        if job.get("language") in ("c", "cpp"):
+            outcome = sandbox.run(job["source"], job["stdin"], job["seconds"], job["memory"], job["language"])
+        else:
+            outcome = sandbox.run(job["source"], job["stdin"], job["seconds"], job["memory"])
         result = asdict(outcome)
     except Exception:
         # Guest source, input and output never appear in the worker's logs.
@@ -62,9 +67,10 @@ def work_once(api, sandbox):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run AYPC Python tests on the organizer computer.")
+    parser = argparse.ArgumentParser(description="Run AYPC WebAssembly language workers on the organizer computer.")
     parser.add_argument("--module", type=Path, help="Override the installed CPython WASI module")
     parser.add_argument("--stdlib", type=Path, help="Override the installed CPython WASI lib directory")
+    parser.add_argument("--llvm", type=Path, help="Enable C and C++ using a verified WASI LLVM toolchain directory")
     parser.add_argument("--check", action="store_true", help="Test the sandbox without connecting to AYPC")
     parser.add_argument("--allow-local", action="store_true", help="Allow unencrypted connections only to a local demo")
     args = parser.parse_args()
@@ -77,16 +83,24 @@ def main():
         if not args.module and not RUNTIME.is_dir():
             raise ValueError("Install the runtime first with python -m judge_worker.runtime.")
         module, stdlib = (args.module, args.stdlib) if args.module else runtime_files(RUNTIME)
-        sandbox = PythonSandbox(module, stdlib)
-        sandbox.check()
-        print("Python sandbox checks passed.", flush=True)
+        sandboxes = {"python": PythonSandbox(module, stdlib)}
+        sandboxes["python"].check()
+        if args.llvm:
+            from .compiled import CFamilySandbox
+
+            compiled = CFamilySandbox(args.llvm)
+            compiled.check("c")
+            compiled.check("cpp")
+            sandboxes.update(c=compiled, cpp=compiled)
+        print("Sandbox checks passed for: " + ", ".join(sandboxes), flush=True)
         if args.check:
             return
-        api = WorkerAPI(os.getenv("BACKEND_URL", ""), os.getenv("WORKER_SECRET", ""), args.allow_local)
-        print("AYPC Python worker is running. Press Ctrl+C to stop.", flush=True)
+        api = WorkerAPI(os.getenv("BACKEND_URL", ""), os.getenv("WORKER_SECRET", ""), args.allow_local,
+                        tuple(sandboxes))
+        print("AYPC worker is running for " + ", ".join(sandboxes) + ". Press Ctrl+C to stop.", flush=True)
         while True:
             try:
-                if not work_once(api, sandbox):
+                if not work_once(api, sandboxes):
                     sleep(3)
             except HTTPError as error:
                 if error.code in (401, 403, 404, 409, 422):

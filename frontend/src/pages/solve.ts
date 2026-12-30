@@ -13,7 +13,7 @@ export function solve({ page, e, me }: View) {
     value && html`<h3>${key}</h3><p>${value}</p>`)}
     ${p.examples.map((sample, i) => html`<h3>Example ${i + 1}</h3>Input<pre>${sample.stdin}</pre>Output<pre>${sample.expected}</pre>`)}
     ${link('Clarifications', 'Messages')}</article>`, badge(p.difficulty))
-  const languages = e.config.languages.filter(language => !me.python_worker || language === 'python')
+  const languages = e.config.languages
   const solution = languages.length ? panel('Solution', html`
     <div id="editor" class="editor"></div><div class="pad stack">
     <input id="upload" aria-label="Upload solution" type="file">

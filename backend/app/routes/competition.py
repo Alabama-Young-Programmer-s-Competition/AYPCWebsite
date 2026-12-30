@@ -4,6 +4,7 @@ import json
 from fastapi import APIRouter, Depends, Query, Response
 
 from app.db import limit, local, require, transaction, uid
+from app.judging import worker
 from app.judging.providers import LANGUAGES, MockJudgeProvider, provider, worker_mode
 from app.judging.queue import enqueue, submit
 from app.schemas import Answer, Join, Notice, Problem, Question, Submission, Team
@@ -16,8 +17,12 @@ contest = APIRouter(prefix="/competitions/{cid}")
 
 @router.get("/me", tags=["Profiles"])
 def me(user=Depends(identity)):
+    enabled = None
+    if worker_mode():
+        with transaction() as db:
+            enabled = list(worker.languages(db, require_online=False))
     return {**user, "languages": LANGUAGES, "demo": local(), "mock": isinstance(provider(), MockJudgeProvider),
-            "python_worker": worker_mode()}
+            "worker_mode": worker_mode(), "worker_languages": enabled}
 
 
 @router.get("/competitions", tags=["Competitions"])
@@ -103,7 +108,6 @@ def rejudge(sid: str, e=Depends(event)):
     require(e.staff and e.state not in ("published", "archived"))
     limit(e.db, "rejudge:" + e.user["id"], 30)
     s = e.db.need("select * from submissions where id=? and competition_id=?", sid, e.id)
-    require(not worker_mode() or s["language"] == "python", "The local judging worker only supports Python", 422)
     require(e.admin or s["team_id"])
     enqueue(e, sid, s["problem_id"], s["attempt"] + 1)
     e.audit("rejudge", sid)

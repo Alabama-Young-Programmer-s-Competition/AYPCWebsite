@@ -1,6 +1,6 @@
 # Alabama Young Programmer's Competition
 
-AYPC is a competition host for a single organization running multiple events. The HTML, CSS and TypeScript client and FastAPI service are independent Vercel projects. Supabase owns identity and PostgreSQL storage. Automatic judging can run through Judge0 or the organizer’s Python WebAssembly worker.
+AYPC is a competition host for a single organization running multiple events. The HTML, CSS and TypeScript client and FastAPI service are independent Vercel projects. Supabase owns identity and PostgreSQL storage. Automatic judging can run through Judge0 or the organizer's WebAssembly worker. Python is verified; C and C++ require a separately supplied WASI LLVM toolchain, and Java is not available in local worker mode yet.
 
 ## Try the local demo
 
@@ -21,11 +21,11 @@ npm install
 PUBLIC_LOCAL_DEMO=1 npm run dev
 ```
 
-Open [localhost:5173](http://localhost:5173). Run the initializer once per database. It refuses to overwrite an existing file. Set DEMO_DB to a new filename for both Python commands to create a fresh sandbox. Demo identities are fixed local fixtures, so keep the API bound to loopback. The browser advances demo jobs while open.
+Open [localhost:5173](http://localhost:5173) for the public event site and choose **Competition portal** to sign in. Run the initializer once per database. It refuses to overwrite an existing file. Set DEMO_DB to a new filename for both Python commands to create a fresh sandbox. Demo identities are fixed local fixtures, so keep the API bound to loopback. The browser advances demo jobs while open.
 
 1. Select **student** and open Ferry Tickets. Submit a Python draft containing `# MOCK_ACCEPT`. The mock does no execution. Any other ordinary text fails. Inspect the verdict and standings.
 2. Open a second browser session as **admin**. Use Overview to freeze, extend, end or publish. Inspect a verdict in Submissions and download the CSV from Leaderboard. The demo starts live and lasts two hours.
-3. To rehearse setup, create a new event. Set rules, registration dates and a future start. Add at least one published non-practice problem with tests for every division. Validate saved reference solutions while in draft. Open registration from Overview. Reload the student session to refresh the event list. Register a team, then join from **partner** using the invite code. Approve as needed under People.
+3. To rehearse setup, create a new event. Set rules, registration dates and a future start. Add at least one published non-practice problem with tests for every division. Leave the reference solution blank if you already know the expected outputs. Open registration from Overview. Reload the student session to refresh the event list. Register a team, then join from **partner** using the invite code. Approve as needed under People.
 4. Close registration and start immediately, or let the configured schedule apply. Assign judges under People. Results become immutable on publication.
 
 ## Checks
@@ -41,7 +41,7 @@ The database and scoring tests also run with `cd backend && python -m unittest t
 
 - [Architecture](docs/ARCHITECTURE.md) and [data model](docs/DATABASE.md)
 - [API](docs/API.md) and [judging, test imports and scoring](docs/JUDGING.md)
-- [Run the Python judge on your Mac](docs/PYTHON_WORKER.md)
+- [Run the WebAssembly judge on your Mac](docs/PYTHON_WORKER.md)
 - [Deployment and first administrator](docs/DEPLOYMENT.md) and [security review](docs/SECURITY.md)
 - [Contributing](docs/CONTRIBUTING.md) and [roadmap](docs/ROADMAP.md)
 

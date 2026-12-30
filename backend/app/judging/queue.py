@@ -29,8 +29,11 @@ def submit(event, data, validation=False):
         require(not event.staff and event.eligible() and event.state in ("registration", "ready", "live"))
     problem = next((p for p in event.visible() if p["id"] == data.problem_id), None)
     require(problem, "Problem unavailable")
-    require(not worker_mode() or data.language == "python", "The local judging worker only supports Python", 422)
     require(validation or data.language in event.cfg.languages, "Language disabled", 422)
+    if not validation and worker_mode() and data.language != "python":
+        require(db.get("select 1 from judge_worker_languages where language=? and seen_at>=?",
+                       data.language, now() - 90_000),
+                "No online organizer worker currently supports this language", 503)
     require(data.source.strip() and len(data.source.encode()) <= 65536, "Source must fit in 64 KiB", 422)
     if data.language == "java":
         require(re.search(r"\bclass\s+Main\b", data.source), "Use a Main class", 422)
@@ -45,17 +48,20 @@ def submit(event, data, validation=False):
     return {"id": sid}
 
 
-def claim(python_worker=False):
+def claim(languages=None, lease_ms=30000):
     with transaction() as db:
         sql = "select * from judging_jobs where due<=?"
-        if python_worker:
-            sql += " and submission_id in (select id from submissions where language='python')"
+        args = [now()]
+        if languages:
+            placeholders = ",".join("?" for _ in languages)
+            sql += f" and submission_id in (select id from submissions where language in ({placeholders}))"
+            args.extend(languages)
         sql += " order by due,id limit 1"
-        row = db.get(sql if db.sqlite else sql + " for update skip locked", now())
+        row = db.get(sql if db.sqlite else sql + " for update skip locked", *args)
         if not row:
             return None
         row["lease"] = uid()
-        db.execute("update judging_jobs set lease=?,due=? where id=?", (row["lease"], now() + 30000, row["id"]))
+        db.execute("update judging_jobs set lease=?,due=? where id=?", (row["lease"], now() + lease_ms, row["id"]))
         info = db.need("""select s.competition_id,s.user_id,s.language,s.source,t.stdin,t.expected,t.position,p.body,c.config
                         from submissions s join problems p on s.problem_id=p.id
                         join competition_settings c on c.competition_id=s.competition_id

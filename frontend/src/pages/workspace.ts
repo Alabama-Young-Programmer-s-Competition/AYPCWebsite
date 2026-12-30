@@ -28,7 +28,7 @@ export function shell({ page, e, me }: View) {
   if (page === 'Messages') localStorage.setItem(key, String(latest))
   const unread = latest > Number(localStorage.getItem(key) || 0)
   el('#unread').hidden = !unread
-  put('nav', html`${visible.map(name => html`<button data-go="${name}" class="${name === selected ? 'selected' : ''}">
+  put('#workspace-nav', html`${visible.map(name => html`<button data-go="${name}" class="${name === selected ? 'selected' : ''}">
     ${icon(navigation[name])}${name}${name === 'Messages' && unread && html`<i class="dot"></i>`}</button>`)}`)
   const heading = section === 'Overview' ? e.name : section === 'Solve' ? 'Problem workspace' : section === 'Edit' ? 'Problem editor' : section
   put('#heading', html`${e.config.logo && html`<img alt="" width="46" referrerpolicy="no-referrer" src="${e.config.logo}">`}<h1>${heading}</h1>${badge(e.state)}`)

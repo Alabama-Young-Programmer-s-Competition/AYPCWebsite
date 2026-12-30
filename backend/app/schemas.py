@@ -105,6 +105,10 @@ class Submission(Model):
     request_id: Name
 
 
+class WorkerClaim(Model):
+    languages: list[Language] = Field(default_factory=lambda: ["python"], min_length=1, max_length=4)
+
+
 class WorkerResult(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     job_id: Name

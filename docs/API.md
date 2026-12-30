@@ -8,7 +8,7 @@ Use `/api/v1` as the base. FastAPI exposes interactive documentation at `/docs` 
 | /competitions | GET eligible competitions, POST a new draft as admin |
 | /judging/status | GET discovered versions as staff |
 | /judging/reconcile | POST a bounded worker batch using a separate bearer secret |
-| /judging/worker/claim | POST with the worker bearer secret in Python worker mode. Returns one leased Python case or null. The payload contains source, input and limits. |
+| /judging/worker/claim | POST with the worker bearer secret and its checked language list in local worker mode. Returns one leased case whose language matches the worker, or null. The payload contains source, language, input and limits, never expected output. |
 | /judging/worker/result | POST with the worker bearer secret and the job ID, lease, execution status and output. A stale lease returns 409. The server compares the output and records the verdict. |
 
 The remaining paths are relative to `/competitions/{cid}`.

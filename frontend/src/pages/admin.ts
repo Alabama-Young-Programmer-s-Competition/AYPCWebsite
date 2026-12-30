@@ -43,14 +43,16 @@ function divisionForm(locked: boolean, d?: Division) {
 
 export function setup({ e, me }: View) {
   const locked = e.state !== 'draft'
+  const workerLanguages = new Set(['python', ...(me.worker_languages ?? []), ...e.config.languages])
   const config = html`<form class="pad" data-form="settings"><fieldset ${locked && 'disabled'}>
     <label>Competition name<input name="name" value="${e.name}" required></label>
     ${Object.entries(sections).map(([section, labels]) => html`<div><h3>${section}</h3>
       ${section === 'Schedule' && html`<p>Local time · Registration closes and the contest starts automatically at the saved times.</p>`}
       <div class="fields">${Object.entries(labels).map(([key, label]) => setting(key, label, e.config[key as keyof Settings]))}</div></div>`)}
-    <h3>Languages</h3><div class="actions">${me.python_worker
-      ? html`<p>Python 3 is the only language supported by the AYPC worker.</p><input type="hidden" name="languages" value="python">`
-      : Object.entries(me.languages).map(([id, l]) => check('languages', l.name, e.config.languages.includes(id), id))}</div>
+    <h3>Languages</h3><div class="actions">${Object.entries(me.languages)
+      .filter(([id]) => !me.worker_mode || workerLanguages.has(id))
+      .map(([id, language]) => check('languages', language.name, e.config.languages.includes(id), id))}</div>
+    ${me.worker_mode && html`<p>Start the worker and reload this page to see newly available languages.</p>`}
     <button class="primary">${locked ? 'Settings locked' : 'Save settings'}</button>
   </fieldset></form>`
   const checklist = html`<div class="pad stack">${Object.entries(e.checklist).map(([label, ok]) => html`
@@ -72,7 +74,8 @@ export function people(e: EventData) {
       <td><button data-action="judge" data-id="${u.id}" ${!!u.team_id && 'disabled'}>${u.judge ? 'Remove judge' : 'Assign judge'}</button></td>
       <td><button data-action="disabled" data-id="${u.id}">${u.disabled ? 'Enable' : 'Disable'}</button></td></tr>`)
   return html`${registration && teams(e)}${panel('Teams', table(['Team', 'Division', 'Size', 'Invite code', 'Status', 'Approval'], teamRows))}
-    ${panel('Accounts', table(['Email', 'Team', 'Judge access', 'Organization access'], users))}`
+    ${panel('Accounts', html`<p class="pad">Accounts can exist without joining this competition. Assign a team here to add someone to this event.</p>
+      ${table(['Email', 'Team', 'Judge access', 'Organization access'], users)}`)}`
 }
 
 export function testRow(item?: Example) {
@@ -99,15 +102,16 @@ export function problemForm({ e, problem: p, me }: View) {
     <button type="button" data-action="add-case" data-id="examples">Add example</button>
     <h3>Private tests</h3><label>Replace with JSON file<input type="file" id="import" accept=".json"></label>
     <div id="tests">${p ? p.tests.map(testRow) : testRow()}</div><button type="button" data-action="add-case" data-id="tests">Add case</button>
-    <h3>Reference solution</h3>
+    <h3>Reference solution (optional)</h3>
+    <p>Judging uses the private test inputs and expected outputs. Add a reference solution only if you want to check the tests against it.</p>
     <select name="reference_language" aria-label="Reference language">${Object.entries(me.languages)
-      .filter(([id]) => !me.python_worker || id === 'python' || id === p?.reference_language)
+      .filter(([id]) => !me.worker_mode || e.config.languages.includes(id) || id === p?.reference_language)
       .map(([id, l]) => option(id, l.name, p?.reference_language === id))}</select>
     <textarea name="reference_source" aria-label="Reference source" rows="6">${p?.reference_source}</textarea>
     <div class="actions">${check('published', 'Published for release', p?.published)}${check('practice', 'Practice only', p?.practice)}
     <button class="primary">Save problem</button>
     ${p && html`<button type="submit" value="copy">Duplicate</button>
-      <button type="button" data-action="validate" data-id="${p.id}">Validate saved tests</button>
+      ${p.reference_source?.trim() && html`<button type="button" data-action="validate" data-id="${p.id}">Validate saved tests</button>`}
       <button type="button" class="danger" data-action="delete" data-id="${p.id}">Delete</button>`}</div></form>`)
 }
 

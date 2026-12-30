@@ -50,6 +50,7 @@ jobs:
           create function auth.uid() returns uuid language sql as 'select null::uuid';
           \i ../supabase/migrations/001_platform.sql
           \i ../supabase/migrations/002_worker_heartbeat.sql
+          \i ../supabase/migrations/003_worker_languages.sql
           \i ../supabase/seed.sql
           set role authenticated;
           select count(*) from profiles;

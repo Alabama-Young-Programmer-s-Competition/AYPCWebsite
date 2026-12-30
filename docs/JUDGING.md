@@ -6,7 +6,7 @@ The provider discovers languages, creates asynchronous executions and polls prov
 
 Judge0 receives base64 source and a single stdin with network disabled, wall and CPU limits, memory in KiB and a file cap. Expected answers remain in the application database. Confirm operator-enforced network isolation, limits and retention before use. See the [Judge0 API](https://ce.judge0.com/). The application uses output comparison after execution. Memory exhaustion detection is best effort because some engines report generic runtime errors.
 
-The local MockJudgeProvider accepts text containing MOCK_ACCEPT, passes case zero for MOCK_PARTIAL and fails other cases. Production defaults to Judge0. Set `JUDGE_PROVIDER=worker` to use the [organizer’s Python WebAssembly worker](PYTHON_WORKER.md). This worker has no access to Supabase. AYPC shares a submission source and one test input over an authenticated lease and compares the reported stdout to the saved expected output on the server.
+The local MockJudgeProvider accepts text containing MOCK_ACCEPT, passes case zero for MOCK_PARTIAL and fails other cases. Production defaults to Judge0. Set `JUDGE_PROVIDER=worker` to use the [organizer's WebAssembly worker](PYTHON_WORKER.md). This worker has no access to Supabase. It advertises only runtimes that passed startup checks, and AYPC shares a submission source and one test input over an authenticated lease. The API keeps expected output private and compares the reported stdout on the server. Python is verified. C/C++ adapters are implemented but remain unavailable until a compatible WASI LLVM toolchain passes real C17 and C++17 checks. Java has no local WASI compiler/runtime adapter yet.
 
 ## Import and validate
 
@@ -19,12 +19,12 @@ Use a UTF-8 JSON array of 1–100 objects. Each string is at most 65,536 charact
 ]
 ```
 
-In Problems, add the tests and reference solution. Save, reopen and select **Validate saved tests**. Review the reference row in Submissions. Editing the draft problem clears earlier reference runs. Public examples are independent of scored cases.
+In Problems, add the private test inputs and expected outputs, then save. The same test cases work for every supported language. A reference solution is optional. If you add one, save, reopen and select **Validate saved tests** to check it. Review the reference row in Submissions. Editing the draft problem clears earlier reference runs. Public examples are independent of scored cases.
 
 - Exact comparison preserves every character. Lines mode tolerates line ending differences and trailing whitespace. Tokens mode splits on whitespace.
 - Source is limited to 65,536 UTF-8 bytes. Each team can enqueue ten submissions per minute. A request ID is unique per account and event.
 - Each case has an independent leased job. One worker call claims at most eight jobs, using SKIP LOCKED in PostgreSQL. It either sends a new execution or polls a token. No background loop is required.
-- Each claim expires after 30 seconds. Pending executions return to the queue after one second. Transient failures back off exponentially. Four failures or exhaustion of the polling budget produces an internal error. The first failing case in input order sets the verdict unless an internal error occurs.
+- Judge0 claims expire after 30 seconds. Organizer worker leases expire after 75 seconds to leave time for compilation and execution. Pending provider executions return to the queue after one second. Transient failures back off exponentially. Four failures or exhaustion of the polling budget produces an internal error. The first failing case in input order sets the verdict unless an internal error occurs.
 - The service uses authenticated polling. There is no public callback handler. Each completion must match a current lease. Repeated deliveries, stale leases and old rejudge generations cannot add duplicate points. A crash between upstream acceptance and token persistence can cause duplicate provider charges. Monitor usage.
 - Rejudge from the submission detail dialog to recompute all tests. The submission keeps its timestamp. Inspect recurring internal errors before publishing.
 

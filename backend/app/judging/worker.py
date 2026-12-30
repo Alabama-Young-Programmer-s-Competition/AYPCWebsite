@@ -1,28 +1,34 @@
 """The HTTP worker receives minimal data. The API owns output comparison and scores."""
 from app.db import now, require, transaction
 from app.judging import queue
-from app.judging.providers import matches
+from app.judging.providers import LANGUAGES, matches
 from app.schemas import Settings
 from app.services.scoring import ERROR
 
-HEARTBEAT_MAX_AGE = 45_000
+HEARTBEAT_MAX_AGE = 90_000
+WORKER_LEASE = 75_000
 
 
-def languages(db):
-    beat = db.get("select seen_at from judge_worker_heartbeat where id=1")
-    require(beat and now() - beat["seen_at"] <= HEARTBEAT_MAX_AGE,
-            "Python worker offline. Start the AYPC worker on the organizer computer.", 503)
-    return {"python": {"name": "Python 3 (AYPC WebAssembly worker)"}}
+def languages(db, require_online=True):
+    rows = db.rows("select language from judge_worker_languages where seen_at>=? order by language",
+                   now() - HEARTBEAT_MAX_AGE)
+    if require_online:
+        require(rows, "Judging worker offline. Start the AYPC worker on the organizer computer.", 503)
+    return {row["language"]: {"name": LANGUAGES[row["language"]]["name"] + " (AYPC WebAssembly worker)"}
+            for row in rows}
 
 
-def claim():
+def claim(enabled):
+    enabled = sorted(set(enabled))
     with transaction() as db:
-        db.execute("""insert into judge_worker_heartbeat(id,seen_at) values (1,?)
-                      on conflict(id) do update set seen_at=excluded.seen_at""", (now(),))
-    job = queue.claim(python_worker=True)
+        stamp = now()
+        for language in enabled:
+            db.execute("""insert into judge_worker_languages(language,seen_at) values (?,?)
+                          on conflict(language) do update set seen_at=excluded.seen_at""", (language, stamp))
+    job = queue.claim(languages=enabled, lease_ms=WORKER_LEASE)
     if not job:
         return None
-    return {key: job[key] for key in ("id", "lease", "source", "stdin", "seconds", "memory")}
+    return {key: job[key] for key in ("id", "lease", "language", "source", "stdin", "seconds", "memory")}
 
 
 def finish(data):
@@ -31,7 +37,7 @@ def finish(data):
                       from judging_jobs j join submissions s on s.id=j.submission_id
                       join test_cases t on t.id=j.case_id
                       join competition_settings c on c.competition_id=s.competition_id
-                      where j.id=? and j.lease=? and j.due>? and s.language='python'""",
+                      where j.id=? and j.lease=? and j.due>?""",
                      data.job_id, data.lease, now())
     require(job, "The job lease is no longer active", 409)
     if data.status == "internal error":

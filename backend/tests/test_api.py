@@ -92,12 +92,13 @@ def test_python_worker_claim_and_verdict(client, monkeypatch):
     assert list(client.get(api + "/status", headers=admin).json()) == ["python"]
     assert client.post(api + "/reconcile").status_code == 409
     submission = dict(problem_id="ferry", source="print(input())", request_id="wasm-1", language="python")
-    assert client.post(root + "/submissions", headers=student, json=dict(submission, language="cpp")).status_code == 422
+    assert client.post(root + "/submissions", headers=student, json=dict(submission, language="cpp")).status_code == 503
     response = client.post(root + "/submissions", headers=student, json=submission)
     assert response.status_code == 202
 
     job = client.post(claim, headers=worker_headers).json()
-    assert set(job) == {"id", "lease", "source", "stdin", "memory", "seconds"}
+    assert set(job) == {"id", "lease", "language", "source", "stdin", "memory", "seconds"}
+    assert job["language"] == "python"
     assert client.post(result, headers=student, json={}).status_code == 403
     completed = dict(job_id=job["id"], lease=job["lease"], status="ok", stdout="incorrect")
     assert client.post(result, headers=worker_headers, json=dict(completed, status="Accepted")).status_code == 422
@@ -125,3 +126,27 @@ def test_python_worker_claim_and_verdict(client, monkeypatch):
         assert client.post(result, headers=worker_headers, json=dict(
             job_id=job["id"], lease=job["lease"], status="ok", stdout=stdout + "\n")).is_success
     assert client.get(root + "/leaderboard", headers=student).json()[0]["score"] == 100
+
+
+def test_worker_claims_only_online_advertised_language(client, monkeypatch):
+    monkeypatch.setenv("JUDGE_PROVIDER", "worker")
+    monkeypatch.setenv("WORKER_SECRET", "fake-test-worker-token-with-at-least-32-characters")
+    worker_headers = {"Authorization": "Bearer fake-test-worker-token-with-at-least-32-characters"}
+    api = "/api/v1/judging"
+    root = "/api/v1/competitions/invitational"
+    claim = api + "/worker/claim"
+
+    cpp = dict(problem_id="ferry", source="#include <iostream>\nint main(){std::cout << 1;}\n",
+               request_id="cpp-1", language="cpp")
+    assert client.post(root + "/submissions", headers=student, json=cpp).status_code == 503
+    assert client.post(claim, headers=worker_headers, json={"languages": ["cpp"]}).json() is None
+    assert "cpp" in client.get(api + "/status", headers={"Authorization": "Bearer admin"}).json()
+    assert client.post(root + "/submissions", headers=student, json=cpp).status_code == 202
+    job = client.post(claim, headers=worker_headers, json={"languages": ["python"]}).json()
+    assert job is None
+    job = client.post(claim, headers=worker_headers, json={"languages": ["cpp"]}).json()
+    assert job["language"] == "cpp"
+    assert "expected" not in job and "test" not in job
+    response = client.post(api + "/worker/result", headers=worker_headers, json=dict(
+        job_id=job["id"], lease=job["lease"], status="compilation error", stderr="invalid C++"))
+    assert response.status_code == 200

@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, watch } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { context } from 'esbuild'
 
@@ -13,19 +13,35 @@ const settings = {
   demo: dev && env.PUBLIC_LOCAL_DEMO === '1'
 }
 
-mkdirSync('dist', {recursive:true})
-const copy = () => copyFileSync('index.html','dist/index.html')
-copy()
+mkdirSync('dist/portal', {recursive:true})
+function buildPages() {
+  const layout = readFileSync('index.html', 'utf8')
+  const title = "Alabama Young Programmer's Competition"
+  const current = ' aria-current="page"'
+  for (const page of ['home', 'portal']) {
+    const portal = page === 'portal'
+    const content = readFileSync(`pages/${page}.html`, 'utf8').trimEnd()
+    const output = layout
+      .replace('<!-- title -->', portal ? `Competition portal | ${title}` : title)
+      .replace('<!-- portal-assets -->', portal ? '<link rel="stylesheet" href="/main.css">\n  <script type="module" src="/main.js"></script>' : '')
+      .replace('<!-- home-current -->', portal ? '' : current)
+      .replace('<!-- portal-current -->', portal ? current : '')
+      .replace('  <!-- content -->', () => content)
+    writeFileSync(portal ? 'dist/portal/index.html' : 'dist/index.html', output)
+  }
+}
+buildPages()
 const css = spawn('tailwindcss', ['-i','src/style.css','-o','dist/style.css', dev?'--watch=always':'--minify'], {stdio:'inherit'})
 css.on('exit', code => { if (code) process.exitCode = code })
 
 const build = await context({
-  entryPoints: { main:'src/main.ts', worker:'node_modules/monaco-editor/esm/vs/editor/editor.worker.js' },
+  entryPoints: { site:'src/site.ts', main:'src/main.ts', worker:'node_modules/monaco-editor/esm/vs/editor/editor.worker.js' },
   bundle:true, format:'esm', splitting:true, outdir:'dist', target:'es2022', minify:!dev,
   define:{PUBLIC_SETTINGS:JSON.stringify(settings)}, loader:{'.ttf':'file'}, logLevel:'info'
 })
 if (dev) {
-  watch('index.html',copy)
+  watch('index.html', buildPages)
+  watch('pages', buildPages)
   await build.watch()
   await build.serve({servedir:'dist',host:'127.0.0.1',port:5173})
   console.log('Open http://localhost:5173 and reload after edits.')

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Header
 from app.db import Error, limit, local, require, transaction, uid, now
 from app.judging import queue, worker
 from app.judging.providers import provider, worker_mode
-from app.schemas import Action, Assignment, Competition, Division, Submission, WorkerResult
+from app.schemas import Action, Assignment, Competition, Division, Submission, WorkerClaim, WorkerResult
 from app.security import event, identity
 from app.services import management
 from app.services.events import create
@@ -21,7 +21,8 @@ def create_competition(data: Competition, user=Depends(identity)):
         if worker_mode():
             if "languages" not in data.config.model_fields_set:
                 data.config.languages = ["python"]
-            require(data.config.languages == ["python"], "Select Python as the only language for the AYPC worker", 422)
+            available = {"python"} | worker.languages(db, require_online=False).keys()
+            require(set(data.config.languages) <= available, "Start a worker that supports the selected languages", 422)
         return create(db, user, data)
 
 
@@ -40,7 +41,7 @@ def status(user=Depends(identity)):
 
 @router.post("/judging/reconcile")
 def reconcile(authorization: str = Header("")):
-    require(not worker_mode(), "Use the Python worker endpoints", 409)
+    require(not worker_mode(), "Use the WebAssembly worker endpoints", 409)
     if not local():
         _verify_worker_secret(authorization)
     return asyncio.run(queue.process())
@@ -51,17 +52,17 @@ def _verify_worker_secret(authorization: str):
     require(len(secret) >= 32 and secrets.compare_digest(authorization.encode(), ("Bearer " + secret).encode()))
 
 
-def _authorize_python_worker(authorization: str = Header("")):
+def _authorize_worker(authorization: str = Header("")):
     _verify_worker_secret(authorization)
-    require(worker_mode(), "The Python worker is disabled", 409)
+    require(worker_mode(), "The WebAssembly worker is disabled", 409)
 
 
-@router.post("/judging/worker/claim", dependencies=[Depends(_authorize_python_worker)])
-def claim_job():
-    return worker.claim()
+@router.post("/judging/worker/claim", dependencies=[Depends(_authorize_worker)])
+def claim_job(data: WorkerClaim | None = None):
+    return worker.claim(data.languages if data else ["python"])
 
 
-@router.post("/judging/worker/result", dependencies=[Depends(_authorize_python_worker)])
+@router.post("/judging/worker/result", dependencies=[Depends(_authorize_worker)])
 def record_job(data: WorkerResult):
     return worker.finish(data)
 
@@ -71,7 +72,8 @@ def configure(data: Competition, e=Depends(event)):
     management.draft(e)
     c = data.config
     if worker_mode():
-        require(c.languages == ["python"], "Select Python as the only language for the AYPC worker", 422)
+        available = {"python", *e.cfg.languages} | worker.languages(e.db, require_online=False).keys()
+        require(set(c.languages) <= available, "Start a worker that supports the selected languages", 422)
     teams = e.teams()
     require(len(teams) <= c.capacity and all(t["size"] <= c.maximum and (t["school"] or not c.require_school) for t in teams),
             "Existing teams conflict with these settings", 409)
