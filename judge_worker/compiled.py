@@ -1,4 +1,5 @@
 """C and C++ compilation in pinned WASI compiler modules, then isolated WASI execution."""
+from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread, Timer
@@ -6,6 +7,7 @@ from time import monotonic
 
 import wasmtime
 
+from . import legacy_wasi
 from .sandbox import Capture, Result, STDERR_LIMIT, STDOUT_LIMIT
 
 WORK_LIMIT = 64 * 1024 * 1024
@@ -33,6 +35,7 @@ class WasiProcess:
         config.epoch_interruption = True
         self.engine = wasmtime.Engine(config)
         self.module = wasmtime.Module.from_file(self.engine, str(module))
+        self.legacy = any(i.module == "wasi_unstable" for i in self.module.imports)
         self.linker = wasmtime.Linker(self.engine)
         self.linker.define_wasi()
 
@@ -69,7 +72,10 @@ class WasiProcess:
             timer = Timer(seconds, self.engine.increment_epoch)
             timer.start()
             try:
-                instance = self.linker.instantiate(store, self.module)
+                if self.legacy:
+                    instance = legacy_wasi.instantiate(self.engine, store, self.module)
+                else:
+                    instance = self.linker.instantiate(store, self.module)
                 instance.exports(store)["_start"](store)
                 status = "ok"
             except wasmtime.ExitTrap as error:
@@ -102,9 +108,12 @@ class CFamilySandbox:
         self.sysroot = self.toolchain / "sys"
         if not self.sysroot.is_dir() or self.sysroot.is_symlink():
             raise ValueError("The WASI LLVM directory must contain a regular sys/ directory.")
+        with clang.open("rb") as stream:
+            self.wapm = file_digest(stream, "sha256").hexdigest() == (
+                "310e582869203573dbbb7a06d8d5e8f9b457261f3b488bf2a37de85d227450ab"
+            )
         self.clang = WasiProcess(clang)
         self.linker = WasiProcess(linker)
-        self._cpp_checked = False
 
     def run(self, source, stdin, seconds, memory, language="c"):
         if language not in ("c", "cpp"):
@@ -119,14 +128,26 @@ class CFamilySandbox:
             standard = "c++17" if language == "cpp" else "c17"
             compiler_args = [
                 "/toolchain/clang.wasm", "-cc1", "-triple", "wasm32-unknown-wasi",
-                "-isysroot", "/sys", "-internal-isystem", "/sys/include",
+                "-isysroot", "/sys",
                 "-std=" + standard,
             ]
             if language == "cpp":
                 compiler_args += ["-x", "c++"]
                 if (self.sysroot / "include/c++/v1").is_dir():
                     compiler_args += ["-internal-isystem", "/sys/include/c++/v1"]
-            compiler_args += ["-emit-obj", "-o", "/work/main.o", "/work/" + source_path.name]
+            if self.wapm:
+                # The WAPM sysroot lacks Clang's resource headers. Its prebuilt
+                # algorithm templates also require compiler-rt, absent here.
+                (work / "compat.h").write_text(
+                    "#ifndef __cplusplus\ntypedef __WCHAR_TYPE__ wchar_t;\n#endif\n"
+                    "typedef __WINT_TYPE__ wint_t;\n"
+                    "typedef struct { long long x; long double y; } max_align_t;\n"
+                    "typedef __builtin_va_list va_list;\n", encoding="ascii")
+                compiler_args += ["-include", "/work/compat.h"]
+                if language == "cpp":
+                    compiler_args += ["-D_LIBCPP_DISABLE_EXTERN_TEMPLATE"]
+            compiler_args += ["-internal-isystem", "/sys/include", "-ferror-limit", "5",
+                              "-emit-obj", "-o", "/work/main.o", "/work/" + source_path.name]
             compile_result = self.clang.run(compiler_args, "", 22, 768,
                                             ((self.sysroot, "/sys", False), (work, "/work", True)), work)
             if compile_result.status != "ok":
@@ -138,7 +159,7 @@ class CFamilySandbox:
             crt = libs / "crt1.o"
             if not crt.is_file():
                 return Result("internal error", stderr="WASI sysroot is missing lib/wasm32-wasi/crt1.o.")
-            link_args = ["/toolchain/wasm-ld.wasm", "-L/sys/lib/wasm32-wasi", "/sys/lib/wasm32-wasi/crt1.o", 
+            link_args = ["/toolchain/wasm-ld.wasm", "-L/sys/lib/wasm32-wasi", "/sys/lib/wasm32-wasi/crt1.o",
                          "/work/main.o"]
             if language == "cpp":
                 link_args += ["-lc++", "-lc++abi"]
@@ -158,15 +179,37 @@ class CFamilySandbox:
 
     def check(self, language):
         if language == "c":
-            source = '#include <stdio.h>\nint main(void){int n;if(scanf("%d",&n)!=1)return 1;printf("%d\\n",n+1);return 0;}\n'
+            source = r"""
+#include <stdio.h>
+#include <stdlib.h>
+_Static_assert(__STDC_VERSION__ == 201710L, "C17 required");
+int main(void) {
+    int a, b;
+    if (getenv("PATH") || fopen("/work/main.c", "r")) return 2;
+    if (scanf("%d%d", &a, &b) != 2) return 1;
+    printf("%d\n", a + b);
+    return 0;
+}
+"""
         elif language == "cpp":
-            source = '#include <iostream>\n#include <vector>\nint main(){std::vector<int> a{40,2};std::cout << a[0]+a[1] << "\\n";}\n'
+            source = r"""
+#include <algorithm>
+#include <iostream>
+#include <vector>
+static_assert(__cplusplus == 201703L);
+int main() {
+    std::vector<int> a(2);
+    if (!(std::cin >> a[0] >> a[1])) return 1;
+    std::sort(a.begin(), a.end());
+    if (a[0] != 11) return 2;
+    std::cout << a[0] + a[1] << "\n";
+}
+"""
         else:
             raise ValueError("Only C17 and C++17 are supported by this toolchain.")
-        expected = "42\n"
-        result = self.run(source, "41\n", 3, 128, language)
-        if result.status != "ok" or result.stdout != expected:
-            raise RuntimeError(f"{language} WASI self-check failed ({result.status}). Check clang, wasm-ld and sysroot files.")
+        result = self.run(source, "31 11\n", 3, 128, language)
+        if result.status != "ok" or result.stdout != "42\n":
+            raise RuntimeError(f"{language} WASI self-check failed ({result.status}): {result.stderr[-500:]}")
         broken = self.run("int main( {", "", 3, 128, language)
         if broken.status != "compilation error":
             raise RuntimeError(f"{language} compiler did not reject the invalid-source self-check.")

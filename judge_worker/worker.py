@@ -71,6 +71,7 @@ def main():
     parser.add_argument("--module", type=Path, help="Override the installed CPython WASI module")
     parser.add_argument("--stdlib", type=Path, help="Override the installed CPython WASI lib directory")
     parser.add_argument("--llvm", type=Path, help="Enable C and C++ using a verified WASI LLVM toolchain directory")
+    parser.add_argument("--java", type=Path, help="Check and enable a Java 17 WASI distribution")
     parser.add_argument("--check", action="store_true", help="Test the sandbox without connecting to AYPC")
     parser.add_argument("--allow-local", action="store_true", help="Allow unencrypted connections only to a local demo")
     args = parser.parse_args()
@@ -92,6 +93,12 @@ def main():
             compiled.check("c")
             compiled.check("cpp")
             sandboxes.update(c=compiled, cpp=compiled)
+        if args.java:
+            from .java import JavaSandbox
+
+            java = JavaSandbox(args.java)
+            java.check()
+            sandboxes["java"] = java
         print("Sandbox checks passed for: " + ", ".join(sandboxes), flush=True)
         if args.check:
             return

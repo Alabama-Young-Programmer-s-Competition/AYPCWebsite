@@ -1,6 +1,6 @@
 # Alabama Young Programmer's Competition
 
-AYPC is a competition host for a single organization running multiple events. The HTML, CSS and TypeScript client and FastAPI service are independent Vercel projects. Supabase owns identity and PostgreSQL storage. Automatic judging can run through Judge0 or the organizer's WebAssembly worker. Python is verified; C and C++ require a separately supplied WASI LLVM toolchain, and Java is not available in local worker mode yet.
+AYPC is a competition host for a single organization running multiple events. The HTML, CSS and TypeScript client and FastAPI service are independent Vercel projects. Supabase owns identity and PostgreSQL storage. Automatic judging can run through Judge0 or the organizer's WebAssembly worker. Python, C17 and C++17 have passed local worker checks. C and C++ require a separate WASI LLVM toolchain. The experimental Java 17 adapter still needs a compatible WASI distribution and real execution checks.
 
 ## Try the local demo
 

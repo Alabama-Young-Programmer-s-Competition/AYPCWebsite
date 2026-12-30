@@ -3,6 +3,8 @@
 !.env.example
 .venv/
 judge_worker/.runtime/
+judge_worker/.llvm/
+judge_worker/.java/
 __pycache__/
 .pytest_cache/
 *.sqlite*
