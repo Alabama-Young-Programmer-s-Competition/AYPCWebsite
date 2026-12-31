@@ -218,7 +218,7 @@ def test_multi_language_final_standings(client, monkeypatch):
     action("freeze")
     path = submit("java", "first")
     assert client.get(path, headers={"Authorization": "Bearer rival"}).status_code == 403
-    assert (score(student), score(admin)) == (0, 100)
+    assert (score(student), score(admin), score({"Authorization":"Bearer rival"})) == (100, 100, 0)
     action("unfreeze")
     for language in languages[1:]:
         path = submit(language, language)
@@ -302,8 +302,6 @@ def test_reviewed_java_site_queue(client, monkeypatch):
     for role in (student, judge):
         assert client.post(approved + "/java-review", headers=role, json={"decision": "approve"}).status_code == 403
     assert client.post(approved + "/rejudge", headers=judge).status_code == 409
-    assert client.post(root + "/actions", headers=admin, json={"action": "end"}).is_success
-    assert client.post(root + "/actions", headers=admin, json={"action": "publish"}).status_code == 409
     assert client.post(rejected + "/java-review", headers=admin, json={"decision": "reject"}).is_success
     assert client.post(rejected + "/rejudge", headers=admin).status_code == 409
     assert claim() is None
@@ -316,6 +314,7 @@ def test_reviewed_java_site_queue(client, monkeypatch):
         assert client.post(path + "/result", headers=headers, json=result).is_success
     assert claim() is None
     assert client.get(approved, headers=student).json()["verdict"] == "Accepted"
+    assert client.post(root + "/actions", headers=admin, json={"action": "end"}).is_success
     assert client.get(root + "/leaderboard", headers=student).json()[0]["score"] == 100
     assert client.post(root + "/actions", headers=admin, json={"action": "publish"}).is_success
     with transaction() as db:
@@ -371,3 +370,132 @@ def test_partial_schedule_is_not_manual(client):
     response = client.put(path, headers=admin, json={"name": "Scheduled", "config": {"opens": 100}})
     assert not response.json()["checklist"]["Registration and start times"]
     assert client.post(path + "/actions", headers=admin, json={"action": "start"}).status_code == 409
+
+
+def test_live_settings_preview_spectator_and_deletion(client):
+    admin = {"Authorization": "Bearer admin"}
+    data = client.get(root, headers=admin).json()
+    assert "student" in client.get(root, headers=student).json()["members"]
+    assert client.get(root+"/preview/red", headers=student).status_code == 403
+    assert client.get(root+"/preview/other", headers=admin).status_code == 404
+    preview = client.get(root+"/preview/red", headers=admin).json()
+    assert preview["role"] == "competitor" and "users" not in preview and "invite" not in preview["team"]
+    spectator = client.get(root+"/spectator", headers=student).json()
+    assert spectator["board"] and not {"history","questions","teams","users","problems"} & spectator.keys()
+    compact = client.get(root+"?compact=true", headers=admin)
+    assert not compact.json()["users"]
+    assert len(compact.content) < len(client.get(root, headers=admin).content)
+    data["config"].update(hide_board=True, rules="Revised rules", integrity={"tabs": True})
+    payload = dict(name=data["name"],config=data["config"])
+    assert client.put(root, headers=student, json=payload).status_code == 403
+    assert client.put(root, headers=admin, json=payload).is_success
+    current = client.get(root, headers=student).json()
+    assert current["config"]["integrity"]["tabs"] and current["config"]["rules"] == "Revised rules"
+    assert current["board"] == [] and current["mine"]["rank"] is None
+    assert client.get(root+"/leaderboard", headers=student).json() == []
+    assert client.get(root+"/spectator", headers=admin).json()["board"] == []
+    assert client.get(root+"/preview/red", headers=admin).json()["board"] == []
+    assert client.get(root+"/leaderboard", headers=admin).json()
+    other = client.post("/api/v1/competitions", headers=admin,json={"name":"Keep me"}).json()["id"]
+    assert client.delete(root+"?confirm=invitational",headers=student).status_code == 403
+    assert client.delete(root+"?confirm=wrong",headers=admin).status_code == 409
+    assert client.delete(root+"?confirm=invitational",headers=admin).is_success
+    assert client.get(root,headers=admin).status_code == 404
+    assert client.get("/api/v1/competitions/"+other,headers=admin).is_success
+    assert client.get("/api/v1/me",headers=student).is_success
+
+
+@pytest.mark.parametrize("timed", [True, False])
+def test_finalization_cancels_leases(client, timed):
+    from app.db import transaction, now
+    from app.judging import queue
+    admin = {"Authorization": "Bearer admin"}
+    payload = dict(problem_id="ferry", language="python", source="MOCK_ACCEPT",request_id="lease")
+    sid = client.post(root+"/submissions",headers=student,json=payload).json()["id"]
+    job = queue.claim()
+    if timed:
+        with transaction() as db:
+            db.execute("update competitions set ends=?", (now()-1,))
+    else:
+        assert client.post(root+"/actions", headers=admin,json={"action":"end"}).is_success
+    assert not queue.finish(job, {"verdict":"Accepted"})
+    assert client.post(root+"/actions", headers=admin,json={"action":"end"}).is_success
+    assert client.get(root+"/submissions/"+sid,headers=student).json()["verdict"] == "Cancelled"
+    assert client.post(root+"/submissions",headers=student,json=dict(payload, request_id="late")).status_code == 403
+    assert queue.claim() is None
+    assert client.post(root+"/actions", headers=admin,json={"action":"publish"}).is_success
+    assert client.get(root,headers=student).json()["mine"]["score"] == 0
+
+
+def test_registration_assets_bonus_and_replies(client):
+    import base64
+    from app.judging import queue
+    admin = {"Authorization": "Bearer admin"}
+    base = "/api/v1/competitions"
+    event = client.post(base, headers=admin,json={"name":"New contest","config":{"rules":"Be fair"}}).json()["id"]
+    path = base+"/"+event
+    divisions = [d["id"] for d in client.get(path,headers=admin).json()["divisions"]]
+    def action(name):
+        return client.post(path+"/actions",headers=admin,json={"action":name}).raise_for_status()
+    files = {"pdf":base64.b64encode(b"%PDF-1.4\n%%EOF").decode(),
+             "png":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}
+    problem = dict(title="Read", description="Intro", constraints="Positive", published=True,
+                   divisions=divisions, tests=[dict(stdin="1",expected="1")])
+    assert client.post(path+"/problems",headers=admin,json=dict(problem,files={"png":"YWJj"})).status_code == 422
+    pid = client.post(path+"/problems",headers=admin,json=dict(problem,files=files)).json()["id"]
+    bonus = dict(problem,title="Bonus",bonus_of=pid,prize_only=True,prize="Book",allowed_languages=["python"],language_seconds={"python":4})
+    bid = client.post(path+"/problems",headers=admin,json=bonus).json()["id"]
+    action("register")
+    assert any(d["id"]==event and d["available"] for d in client.get("/api/v1/discover",headers=student).json())
+    client.post(path+"/teams",headers=student,json=dict(name="Test",school="School",division_id=divisions[0])).raise_for_status()
+    action("ready")
+    action("reopen")
+    team = client.get(path,headers=student).json()["team"]
+    partner = {"Authorization":"Bearer partner"}
+    client.post(path+"/teams/join",headers=partner,json=dict(invite=team["invite"])).raise_for_status()
+    assert len(client.get(path,headers=student).json()["members"])==2
+    assets = path+"/problems/"+pid+"/assets/"
+    assert client.get(assets+"pdf",headers=student).status_code == 403
+    action("start")
+    for kind, content in files.items():
+        assert client.get(assets+kind,headers=student).json()["content"] == content
+    payload = dict(problem_id=bid, language="c", source="MOCK_ACCEPT", request_id="bonus")
+    assert client.post(path+"/submissions",headers=student,json=payload).status_code==422
+    client.post(path+"/submissions",headers=student,json=dict(payload,language="python")).raise_for_status()
+    job = queue.claim()
+    assert job["seconds"] == 4
+    assert queue.finish(job,{"verdict":"Accepted"})
+    assert client.get(path,headers=student).json()["mine"]["score"]==0
+    assert client.get(path,headers=admin).json()["winners"][0]["team"]=="Test"
+    client.post(path+"/clarifications",headers=student,json=dict(message="Question")).raise_for_status()
+    qid = client.get(path,headers=admin).json()["questions"][0]["id"]
+    reply = path+"/clarifications/"+qid+"/replies"
+    body = dict(message="Private",parent_id=qid)
+    assert client.post(reply,headers={"Authorization":"Bearer rival"},json=body).status_code==403
+    client.post(reply,headers=admin,json=body).raise_for_status()
+    assert client.get(path,headers=partner).json()["questions"][0]["replies"][0]["parent_id"] == qid
+    assert client.put(path+"/clarifications/"+qid,headers=admin,json=dict(answer="Public",shared=True)).status_code==409
+
+
+def test_freeze_keeps_place_and_end_releases_snapshot(client):
+    from app.judging import queue
+    admin = {"Authorization": "Bearer admin"}
+    rival = {"Authorization": "Bearer rival"}
+    def board(headers):
+        return client.get(root+"/leaderboard",headers=headers).json()
+    before = board(student)
+    assert before[1]["id"] == "red"
+    client.post(root+"/actions",headers=admin,json={"action":"freeze"}).raise_for_status()
+    client.post(root+"/submissions",headers=student,json=dict(problem_id="ferry",language="python",
+                source="MOCK_ACCEPT", request_id="frozen")).raise_for_status()
+    for _ in range(2):
+        assert queue.finish(queue.claim(), {"verdict":"Accepted"})
+    assert board(student)[1]["score"] == 100
+    assert board(student)[1]["rank"] == 2
+    assert board(rival) == before
+    assert client.get(root+"/spectator",headers=admin).json()["board"][1]["score"] == 0
+    assert client.get(root+"/preview/red",headers=admin).json()["mine"]["rank"] == 2
+    assert board(admin)[0]["id"] == "red"
+    client.post(root+"/actions",headers=admin,json={"action":"end"}).raise_for_status()
+    assert board(rival)[0]["id"] == "red"
+    assert not client.get(root,headers=student).json()["frozen"]

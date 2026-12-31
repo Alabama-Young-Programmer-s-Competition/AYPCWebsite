@@ -31,6 +31,7 @@ def submit(event, data, validation=False):
     problem = next((p for p in event.visible() if p["id"] == data.problem_id), None)
     require(problem, "Problem unavailable")
     require(validation or data.language in event.cfg.languages, "Language disabled", 422)
+    require(validation or not problem.get("allowed_languages") or data.language in problem["allowed_languages"], "Language restricted for this challenge", 422)
     if worker_mode() and data.language == "java":
         require(local() or reviewed_java_enabled(), "Reviewed Java is disabled", 422)
     if not validation and worker_mode() and data.language != "python":
@@ -58,7 +59,7 @@ def submit(event, data, validation=False):
 
 def review_java(event, sid, decision):
     require(event.admin)
-    require(event.state not in ("published", "archived"), "Results are locked", 409)
+    require(event.state not in ("finished", "published", "archived"), "Results are locked", 409)
     db = event.db
     submission = db.need("select * from submissions where id=? and competition_id=?", sid, event.id)
     require(submission["language"] == "java" and submission["verdict"] == "Pending",
@@ -73,8 +74,10 @@ def review_java(event, sid, decision):
 
 def claim(languages=None, lease_ms=30000, reviewed=False):
     with transaction() as db:
-        sql = "select * from judging_jobs where due<=?"
-        args = [now()]
+        sql = """select * from judging_jobs where due<=? and submission_id in
+            (select s.id from submissions s join competitions c on c.id=s.competition_id
+             where c.state in ('draft','registration','ready') or (c.state='live' and c.ends>?))"""
+        args = [now(), now()]
         if languages:
             placeholders = ",".join("?" for _ in languages)
             sql += f" and submission_id in (select id from submissions where language in ({placeholders}))"
@@ -95,7 +98,7 @@ def claim(languages=None, lease_ms=30000, reviewed=False):
                         join competition_settings c on c.competition_id=s.competition_id
                         join test_cases t on t.id=? where s.id=?""", row["case_id"], row["submission_id"])
         config, problem = Settings.model_validate_json(info.pop("config")).model_dump(), json.loads(info.pop("body"))
-        return {**row, **info, "seconds": problem.get("seconds") or config["seconds"],
+        return {**row, **info, "seconds": problem.get("language_seconds", {}).get(info["language"]) or problem.get("seconds") or config["seconds"],
                 "memory": problem.get("memory") or config["memory"], "comparison": config["comparison"]}
 
 

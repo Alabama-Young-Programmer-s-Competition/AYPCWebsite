@@ -118,7 +118,7 @@ class Workflow(unittest.TestCase):
         with transaction() as db:
             player = dashboard(event(db, "student"))
             self.assertEqual(player["mine"]["score"], 100)
-            self.assertEqual(sum(r["score"] for r in player["board"]), 0)
+            self.assertEqual(sum(r["score"] for r in player["board"]), 100)
             self.assertEqual(event(db).board()[0]["score"], 100)
             timestamp = db.need("select submitted from submissions where id=?", ids[0])
             for sid in ids:
@@ -254,13 +254,13 @@ class Workflow(unittest.TestCase):
             self.launch(db)
             send(db)
             event(db).action(Action(action="end"))
-            with self.assertRaises(Error):
-                event(db).action(Action(action="publish"))
+            self.assertEqual(event(db).pending(), 0)
+            self.assertEqual(db.need("select verdict from submissions")["verdict"], "Cancelled")
+            event(db).action(Action(action="publish"))
             with self.assertRaises(Error):
                 send(db)
         drain()
         with transaction() as db:
-            event(db).action(Action(action="publish"))
             player = dashboard(event(db, "student"))
             self.assertEqual(player["state"], "published")
-            self.assertEqual(player["board"][0]["score"], 100)
+            self.assertEqual(player["board"][0]["score"], 0)

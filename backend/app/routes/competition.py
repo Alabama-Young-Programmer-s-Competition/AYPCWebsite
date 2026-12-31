@@ -7,7 +7,7 @@ from app.db import limit, local, require, transaction, uid
 from app.judging import worker
 from app.judging.providers import LANGUAGES, MockJudgeProvider, provider, reviewed_java_enabled, worker_mode
 from app.judging.queue import enqueue, review_java, submit
-from app.schemas import Answer, JavaReview, Join, Notice, Problem, Question, Submission, Team
+from app.schemas import Reply, Answer, JavaReview, Join, Notice, Problem, Question, Submission, Team
 from app.security import event, identity
 from app.services import management
 
@@ -34,8 +34,8 @@ def competitions(user=Depends(identity)):
 
 
 @contest.get("", tags=["Competitions"])
-def dashboard(e=Depends(event)):
-    return management.dashboard(e)
+def dashboard(compact: bool = False, e=Depends(event)):
+    return management.dashboard(e, compact)
 
 
 @contest.post("/teams", tags=["Teams"])
@@ -118,7 +118,7 @@ def approve_java(sid: str, data: JavaReview, e=Depends(event)):
 
 @contest.post("/submissions/{sid}/rejudge", tags=["Submissions"])
 def rejudge(sid: str, e=Depends(event)):
-    require(e.staff and e.state not in ("published", "archived"))
+    require(e.staff and e.state not in ("finished", "published", "archived"))
     limit(e.db, "rejudge:" + e.user["id"], 30)
     s = e.db.need("select * from submissions where id=? and competition_id=?", sid, e.id)
     require(e.admin or s["team_id"])
@@ -154,6 +154,12 @@ def answer(qid: str, data: Answer, e=Depends(event)):
     require(e.staff)
     q = e.db.need("select * from clarification_requests where id=? and competition_id=?", qid, e.id)
     require(q["team_id"] or not data.shared, "Staff reports are private", 422)
+    if data.answer != q["answer"]:
+        require(not e.db.get("select 1 from clarification_replies where question_id=? and parent_id=?", qid, "answer-" + qid),
+                "This answer has replies. Add a follow-up instead.", 409)
+    if data.shared and not q["shared"]:
+        require(not e.db.get("select 1 from clarification_replies where question_id=?", qid),
+                "Private replies cannot be published", 409)
     e.db.execute("update clarification_requests set answer=?,shared=?,resolved=?,updated=? where id=?",
                  (data.answer, int(data.shared), int(data.resolved), e.time, qid))
     e.audit("answer", qid)
@@ -161,7 +167,7 @@ def answer(qid: str, data: Answer, e=Depends(event)):
 
 @contest.get("/leaderboard", tags=["Leaderboard"])
 def board(e=Depends(event)):
-    return json.loads(e.row["frozen"]) if e.row["frozen"] and not e.staff else e.board()
+    return e.standings()
 
 
 @contest.get("/leaderboard/export", tags=["Leaderboard"])
@@ -179,3 +185,86 @@ def export(e=Depends(event)):
         writer.writerow([safe(divisions[r["division_id"]]), r["rank"], safe(r["name"]), safe(r["school"]),
                          r["score"], r["solved"], r["reached"], r["attempts"]])
     return Response(file.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=results.csv"})
+
+
+@router.get("/discover", tags=["Competitions"])
+def discover(user=Depends(identity)):
+    from app.db import now
+    from app.schemas import Settings
+
+    with transaction() as db:
+        stamp = now()
+        rows = db.rows("""select c.id,c.name,c.state,c.started,c.ends,s.config,
+            m.team_id,f.user_id as judge from competitions c join competition_settings s on s.competition_id=c.id
+            left join team_members m on m.competition_id=c.id and m.user_id=?
+            left join competition_staff f on f.competition_id=c.id and f.user_id=?
+            where c.organization_id=? and c.state not in ('draft','archived') order by c.created_at desc""",
+            user["id"], user["id"], user["organization_id"])
+        divisions = db.rows("""select d.name,d.competition_id,d.eligibility,d.restricted from divisions d
+            join competitions c on c.id=d.competition_id where c.organization_id=? and c.state not in ('draft','archived')""",
+            user["organization_id"])
+        for row in rows:
+            c = Settings.model_validate_json(row.pop("config"))
+            judge = row.pop("judge")
+            if row["state"] == "registration" and c.closes and stamp >= c.closes:
+                row["state"] = "ready"
+            if row["state"] == "ready" and c.start and stamp >= c.start:
+                row.update(state="live", ends=c.start + c.duration*60000)
+            if row["state"] == "live" and stamp >= row["ends"]:
+                row["state"] = "finished"
+            row.update(description=c.description, start=row["started"] or c.start, opens=c.opens, closes=c.closes,
+                       available=bool(c.self_register and row["state"] == "registration" and stamp >= c.opens
+                                      and not (judge or user["admin"] or row["team_id"])),
+                       divisions=[d for d in divisions if d["competition_id"] == row["id"]])
+        return rows
+
+
+@contest.get("/spectator")
+def spectator(e=Depends(event)):
+    require(e.state != "draft")
+    return dict(id=e.id, name=e.row["name"], state=e.state, now=e.time, started=e.row["started"],
+                ends=e.row["ends"], frozen=bool(e.row["frozen"]), divisions=e.divisions(),
+                config=dict(hide_board=e.cfg.hide_board, tiebreak=e.cfg.tiebreak, start=e.cfg.start),
+                board=[{k:v for k,v in r.items() if k != "parts"} for r in e.standings(spectator=True)],
+                notices=e.db.rows("select message,sent from announcements where competition_id=? order by sent desc", e.id))
+
+
+@contest.get("/preview/{team}")
+def preview(team: str, e=Depends(event)):
+    require(e.admin)
+    e.team = e.db.need("select * from teams where competition_id=? and id=?", e.id, team)
+    e.admin = e.staff = False
+    e._agreed = True  # Preview the post-acknowledgment screen.
+    data = management.dashboard(e)
+    data["team"].pop("invite", None)
+    data.pop("members", None)
+    data["preview"] = True
+    return data
+
+
+@contest.get("/problems/{pid}/assets/{kind}")
+def attachment(pid: str, kind: str, e=Depends(event)):
+    require(any(p["id"] == pid for p in e.visible()))
+    return e.db.need("select content from problem_assets where problem_id=? and kind=?", pid, kind)
+
+
+@contest.post("/clarifications/{qid}/replies")
+def reply(qid: str, data: Reply, e=Depends(event)):
+    q = e.db.need("select * from clarification_requests where id=? and competition_id=?", qid, e.id)
+    require(e.staff or (e.team and q["team_id"] == e.team["id"] and not e.needs_agreement()))
+    require(data.parent_id == qid or (q["answer"] and data.parent_id == "answer-" + qid)
+            or e.db.get("select 1 from clarification_replies where id=? and question_id=?", data.parent_id, qid))
+    limit(e.db, "reply:" + e.user["id"])
+    e.db.insert("clarification_replies", id=uid(), question_id=qid, parent_id=data.parent_id,
+                author=e.user["id"], staff=int(e.staff), message=data.message, sent=e.time)
+    e.db.execute("update clarification_requests set updated=?,resolved=0 where id=?", (e.time, qid))
+
+
+@contest.delete("")
+def delete_competition(confirm: str, e=Depends(event)):
+    require(e.admin)
+    require(confirm == e.id, "Confirm the selected competition", 409)
+    for table in ("integrity_events", "clarification_requests", "announcements", "submissions",
+                  "problems", "teams", "divisions", "audit_logs"):
+        e.db.execute(f"delete from {table} where competition_id=?", (e.id,))
+    e.db.execute("delete from competitions where id=?", (e.id,))

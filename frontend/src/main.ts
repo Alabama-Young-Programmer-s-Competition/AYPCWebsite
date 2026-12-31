@@ -1,8 +1,11 @@
+import { renderMarkdown } from './pages/solve'
+import { listings, type Listing } from './pages/discover'
+import { spectator } from './pages/contest'
 import { monitor, type Monitor } from './services/integrity'
 import { bindIntegrity } from './pages/integrity'
 import type { EventData, Profile, View, Submission, Problem } from './types'
 import type { mount } from './components/editor'
-import { html, el, put, empty, option } from './components/ui'
+import { html, el, put, empty, option, skeleton } from './components/ui'
 import { icons } from './components/icons'
 import { api, demo } from './services/api'
 import { signIn, signOut } from './services/session'
@@ -25,6 +28,63 @@ let editor: ReturnType<typeof mount> | undefined
 let busy = false, dirty = false, polling = false
 let providerStatus = ''
 let lastCheck = 0
+
+let perspective = '', browsing = false, navigation = 0, inspection = 0
+const projection = location.hash.match(/^#spectator\/([\w-]+)$/)?.[1]
+let listed: Listing[] = []
+const diagrams = new Map<string,string>()
+
+async function discover() {
+  if (!canLeave()) return
+  browsing = true
+  ++serial
+  ++navigation
+  editor?.dispose()
+  editor = undefined
+  activity?.stop()
+  activity = undefined
+  setMenu(false)
+  put('#heading',html`<h1>Find competitions</h1>`)
+  put('#page',skeleton('Finding competitions',6))
+  el('#events-status').replaceChildren()
+  try {
+    listed = await api<Listing[]>(token,'/discover')
+    if (browsing) put('#page',listings(listed))
+  } catch (err) { if (browsing) put('#page',empty(String(err))) }
+}
+
+async function projector() {
+  if (polling) return
+  polling = true
+  try {
+    const data = await api<EventData>(token,'/competitions/'+projection+'/spectator')
+    data.role = 'competitor'
+    clockStart = performance.now()
+    put('#page',spectator(data))
+    el('#error').textContent = ''
+    view = {e:data,me,page:'Spectator',division:'',history:[],offset:0}
+    tick()
+  } catch (err) { el('#error').textContent = String(err) }
+  finally { polling = false }
+}
+
+function alerts(e: EventData) {
+  const ended = ['finished','published','archived'].includes(e.state)
+  put('#events-status',html`
+    ${e.preview && html`<div class="event-alert">Read-only preview · ${e.team?.name} <button data-action="return">Return to administration</button></div>`}
+    ${ended && html`<p class="event-alert">Competition ended. Submissions are closed.</p>`}
+    ${e.frozen && !e.config.hide_board && e.role === 'competitor' && html`<p class="event-alert">Placements and other teams’ scores are frozen. Your score continues to update.</p>`}`)
+}
+
+async function diagram(host: HTMLElement, pid: string) {
+  const url = root + '/problems/' + pid + '/assets/png'
+  try {
+    const content = diagrams.get(url) || (await api<{content:string}>(token,url)).content
+    if (diagrams.size >= 4) diagrams.clear()
+    diagrams.set(url,content)
+    put(host,html`<img alt="Problem diagram" src="data:image/png;base64,${content}">`)
+  } catch (err) { host.textContent = String(err) }
+}
 
 function notify(value: unknown) {
   clearTimeout(toastTimer)
@@ -79,8 +139,17 @@ function draw() {
   editor?.dispose()
   editor = undefined
   dirty = false
+  const previousCounts = document.querySelector('.counters')
   render(view)
+  const nextCounts = document.querySelector('.counters')
+  if (previousCounts && nextCounts) {
+    previousCounts.querySelectorAll('b').forEach((n,i) => { n.textContent = nextCounts.querySelectorAll('b')[i].textContent })
+    nextCounts.replaceWith(previousCounts)
+  }
+  alerts(view.e)
   const pid = view.page.startsWith('Solve/') ? view.page.split('/')[1] : undefined
+  const image = document.getElementById('diagram')
+  if (image && pid) void diagram(image,pid)
   activity?.open(view.e.problems.some(p => p.id === pid) ? pid : undefined)
   const integrity = document.getElementById('integrity')
   if (integrity) {
@@ -100,13 +169,20 @@ async function refresh(force = false) {
   const id = ++serial
   let e: EventData
   try {
-    e = await api<EventData>(token, root)
+    e = await api<EventData>(token, root + (perspective || (view?.page === 'People' ? '' : '?compact=true')))
   } catch (error) {
     if (id === serial) throw error
     return
   }
   if (id !== serial) return
   const old = view
+  const opensNow = old && old.e.now < e.config.opens && e.config.opens <= e.now
+  if (!opensNow && !force && old && old.e.id === e.id && JSON.stringify({...old.e,now:0}) === JSON.stringify({...e,now:0})) {
+    el('#error').textContent = ''
+    return
+  }
+  if (old?.e.frozen && !e.frozen && e.state === 'live' && !e.config.hide_board) notify('Standings are live again.')
+  alerts(e)
   const reset = !old || e.id !== old.e.id || e.role !== old.e.role || e.team?.id !== old.e.team?.id
   clockStart = performance.now()
   el('#error').textContent = ''
@@ -118,9 +194,9 @@ async function refresh(force = false) {
   }
   picker.selectedOptions[0].textContent = e.name
   const focused = document.activeElement
-  const editing = /^(Solve|Edit|Setup)/.test(view.page) || dirty || !!focused?.closest('form') ||
+  const editing = /^(Solve|Edit|Setup|Integrity)/.test(view.page) || dirty || !!focused?.closest('form') ||
     (!!focused?.closest('#page') && focused.matches(':focus-visible'))
-  const changed = reset || old?.e.state !== e.state || old?.e.needs_agreement !== e.needs_agreement || old?.e.eligible !== e.eligible
+  const changed = reset || JSON.stringify(old?.e.config) !== JSON.stringify(e.config) || old?.e.state !== e.state || old?.e.needs_agreement !== e.needs_agreement || old?.e.eligible !== e.eligible
   if (changed) {
     editor?.dispose()
     editor = undefined
@@ -129,13 +205,19 @@ async function refresh(force = false) {
     activity = monitor(view, events => api(token, url, 'POST', { events }), notify)
   }
   activity?.extend(e.ends)
-  if (changed || force || !editing) draw()
+  if (changed || force || opensNow || !editing) draw()
   else { shell(view); icons(); tick() }
 }
 
-async function choose(id: string) {
+async function choose(id: string, preview = '') {
+  browsing = false
+  perspective = preview
+  ++navigation
+  ++inspection
+  el('#events-status').replaceChildren()
   root = '/competitions/' + id
   picker.value = id
+  sessionStorage.setItem('aypc:last:'+me.id,id)
   editor?.dispose()
   editor = undefined
   activity?.stop()
@@ -152,21 +234,42 @@ async function choose(id: string) {
   el('#unread').hidden = true
   menu.setAttribute('aria-label', 'Workspace navigation')
   tick()
-  put('#page', empty('Loading competition…'))
-  await refresh(true)
+  put('#page', skeleton('Loading competition',7))
+  try { await refresh(true) }
+  catch (error) {
+    put('#page',html`<p>${String(error)}</p><button data-action="retry">Retry</button>`)
+    throw error
+  }
 }
 
 function canLeave() {
-  if (busy) return false
+  if (busy) { notify('Saving changes…'); return false }
   return !dirty || !(view?.page === 'Setup' || view?.page.startsWith('Edit/')) ||
     confirm('Discard unsaved changes?')
 }
 
 async function go(page: string) {
   if (!view || !canLeave()) return
+  if (browsing) { await choose(view.e.id); if (!view) return }
+  const ticket = ++navigation
   const w = view
   const pid = page.split('/')[1]
-  const problem = page.startsWith('Edit/') && pid !== 'new' ? await api<Problem>(token, root + '/problems/' + pid + '/tests') : undefined
+  if (page === 'People' && w.e.role === 'admin') {
+    put('#page',skeleton('Loading team accounts',6))
+    try {
+      const data = await api<EventData>(token, root)
+      if (ticket !== navigation || !view) return
+      view.e = data
+      clockStart = performance.now()
+    } catch (error) { if (ticket === navigation) draw(); throw error }
+  }
+  let problem: Problem | undefined
+  if (page.startsWith('Edit/') && pid !== 'new') {
+    put('#page',skeleton('Opening problem',7))
+    try { problem = await api<Problem>(token,root+'/problems/'+pid+'/tests') }
+    catch (err) { if (ticket === navigation) draw(); throw err }
+  }
+  if (ticket !== navigation) return
   if (!view || w.e.id !== view.e.id) return
   view = { ...view, page, problem, offset: 0, history: [] }
   if (sidebar.classList.contains('open')) setMenu(false)
@@ -176,10 +279,18 @@ async function go(page: string) {
 }
 
 async function openSession() {
+  if (projection) {
+    el('#restoring').hidden = el('#login').hidden = sidebar.hidden = menu.hidden = true
+    el('#portal').hidden = false
+    put('#page',skeleton('Loading standings',8))
+    await projector()
+    return
+  }
   const [account, events] = await Promise.all([
     api<Profile>(token, '/me'), api<Pick<EventData, 'id' | 'name'>[]>(token, '/competitions')
   ])
   me = account
+  el('#restoring').hidden = true
   el<HTMLFormElement>('#credentials').reset()
   el('#login').hidden = true
   el('#portal').hidden = false
@@ -189,7 +300,8 @@ async function openSession() {
   el('.demo').hidden = !me.demo
   el('.demo').textContent = 'Local demo' + (me.mock ? ' · Mock judge · No code is executed' : '')
   put(picker, html`${events.map(e => option(e.id, e.name))}`)
-  if (events.length) await choose(events[0].id)
+  const last = sessionStorage.getItem('aypc:last:'+me.id)
+  if (events.length) await choose(events.find(event=>event.id===last)?.id || events[0].id)
   else put('#page', empty(me.admin ? 'Create your first competition from the sidebar.' : 'No competitions yet. Reload when registration opens.'))
 }
 
@@ -224,11 +336,14 @@ function applySetup(page: HTMLElement, path: string, snapshot: SetupSnapshot) {
 }
 
 async function run(path: string, body?: unknown, method = 'POST', destination?: string) {
-  if (busy) return
+  if (busy) return notify('A change is still saving.')
+  if (view?.e.preview) return
   busy = true
   ++serial
   const page = el('#page')
-  page.inert = true
+  const activeForm = document.activeElement?.closest('form')
+  const locked = activeForm || (view?.page.startsWith('Edit/') || path === '/submissions' ? page : undefined)
+  if (locked) locked.inert = true
   page.setAttribute('aria-busy', 'true')
   picker.disabled = true
   const status = document.getElementById('save-state')
@@ -246,7 +361,7 @@ async function run(path: string, body?: unknown, method = 'POST', destination?: 
     } else {
       await refresh(true)
     }
-    page.inert = false
+    if (locked) locked.inert = false
     if (snapshot && !path) page.querySelector<HTMLButtonElement>('.save-row button')?.focus({ preventScroll: true })
     if (destination && origin === root) {
       el('#workspace-content').focus({ preventScroll: true })
@@ -257,7 +372,7 @@ async function run(path: string, body?: unknown, method = 'POST', destination?: 
     if (status && !path) status.textContent = 'Save failed. Check the message and retry.'
     throw error
   } finally {
-    page.inert = false
+    if (locked) locked.inert = false
     page.removeAttribute('aria-busy')
     picker.disabled = false
     busy = false
@@ -265,20 +380,27 @@ async function run(path: string, body?: unknown, method = 'POST', destination?: 
 }
 
 async function submitForm(form: HTMLFormElement, copy: boolean) {
-  if (!view) return
+  if (!view || view.e.preview) return
   const data = new FormData(form)
   const fields = Object.fromEntries(data)
   const id = form.dataset.id
   switch (form.dataset.form) {
-    case 'settings': return run('', settingsData(data, view.e.config), 'PUT')
+    case 'reply': return run('/clarifications/'+id+'/replies',fields)
+    case 'settings': {
+      if (view.e.state !== 'draft' && !confirm('Apply settings now? Changes can affect scores, eligibility and monitoring.')) return
+      const settings = settingsData(data, view.e.config)
+      if (view.e.state === 'live') {
+        for (const key of ['opens','closes','start','practice','duration'] as const) settings.config[key] = view.e.config[key]
+      }
+      return run('', settings, 'PUT')
+    }
     case 'division': return run('/divisions' + (id ? '/' + id : ''), { ...fields, restricted: data.has('restricted') }, id ? 'PUT' : 'POST')
     case 'problem': {
-      const problem = problemData(data)
-      if (copy) {
-        const code = prompt('New identifier for the duplicate')
-        if (!code) return
-        Object.assign(problem, { code })
-      }
+      const original = view
+      const problem = await problemData(data)
+      if (!form.isConnected || original !== view) return
+      diagrams.clear()
+      if (copy) Object.assign(problem,{title: String(data.get('title'))+' (copy)',published:false})
       const pid = !copy && view.problem?.id
       return run('/problems' + (pid ? '/' + pid : ''), problem, pid ? 'PUT' : 'POST', 'Problems')
     }
@@ -300,6 +422,61 @@ function setMenu(open: boolean) {
 
 async function click(action: string, id: string) {
   switch (action) {
+    case 'retry': return choose(picker.value, perspective)
+    case 'discover': return discover()
+    case 'enter': {
+      const item = listed.find(x=>x.id===id)
+      if (!item) return
+      if (!Array.from(picker.options).some(o=>o.value===id)) picker.add(new Option(item.name,id))
+      await choose(id)
+      if (!me.admin && (item.available || item.team_id)) await go('Team')
+      return
+    }
+    case 'return':
+      if (projection) { location.assign(location.pathname+'?portal=1'); return }
+      if (view) return choose(view.e.id)
+      return
+    case 'preview': if (view) return choose(view.e.id,'/preview/'+el<HTMLSelectElement>('#perspective').value)
+      return
+    case 'spectate': if (view) window.open('#spectator/'+view.e.id,'_blank','noopener')
+      return
+    case 'preview-text':
+      put(dialog,html`<header><h2 id="detail-title">Statement preview</h2><button data-action="close">Close</button></header><article class="statement"></article>`)
+      dialog.showModal()
+      renderMarkdown(el<HTMLTextAreaElement>('[name=description]').value,el('article',dialog))
+      return
+    case 'pdf': {
+      notify('Preparing PDF…')
+      const file = await api<{content:string}>(token, root+'/problems/'+id+'/assets/pdf')
+      const link = document.createElement('a')
+      link.href = 'data:application/pdf;base64,'+file.content
+      link.download = 'statement.pdf'
+      link.click()
+      return
+    }
+    case 'jump': {
+      if (view?.page !== 'Messages') await go('Messages')
+      const target = document.getElementById('msg-'+id)
+      target?.scrollIntoView({block:'center'})
+      target?.classList.add('highlight')
+      setTimeout(()=>target?.classList.remove('highlight'),1800)
+      return
+    }
+    case 'delete-event':
+      if (view && !busy && prompt('Permanently delete all teams, problems, submissions, scores, messages and audit history for this event? Type the competition name to confirm: '+view.e.name)===view.e.name) {
+        busy = true
+        notify('Deleting competition…')
+        try {
+          await api(token,root+'?confirm='+encodeURIComponent(view.e.id),'DELETE')
+          root = ''
+          view = undefined
+          el('#workspace-nav').replaceChildren()
+          delete el('#workspace-nav').dataset.role
+          await openSession()
+          notify('Competition deleted')
+        } finally { busy = false }
+      }
+      return
     case 'menu': {
       const open = !sidebar.classList.contains('open')
       setMenu(open)
@@ -317,13 +494,18 @@ async function click(action: string, id: string) {
       if (!document.fullscreenEnabled) return notify('This browser does not support fullscreen.')
       return document.documentElement.requestFullscreen()
     case 'dismiss': el('.toast').hidden = true; return
-    case 'close': dialog.close(); return
+    case 'close': ++inspection; dialog.close(); return
     case 'check': return check(true)
     case 'create': {
       if (!canLeave()) return
       const name = prompt('Competition name', title)
       if (!name) return
-      const added = await api<{ id: string }>(token, '/competitions', 'POST', { name })
+      notify('Creating competition…')
+      busy = true
+      let added: {id:string}
+      try { added = await api<{ id: string }>(token, '/competitions', 'POST', { name }) }
+      finally { busy = false }
+      el('.toast').hidden = true
       picker.add(new Option(name, added.id), 0)
       await choose(added.id)
       return go('Setup')
@@ -360,7 +542,13 @@ async function click(action: string, id: string) {
     case 'up': case 'down': {
       const ids = e.problems.map(p => p.id)
       ids.splice(Number(id) + (action === 'up' ? -1 : 1), 0, ...ids.splice(Number(id), 1))
-      return run('/order', ids)
+      if (busy) return
+      const previous = e.problems
+      e.problems = ids.map(pid=>previous.find(p=>p.id===pid)!)
+      draw()
+      try { await run('/order', ids) }
+      catch (err) { e.problems = previous; draw(); throw err }
+      return
     }
     case 'delete':
       if (confirm('Delete problem and tests?')) return run('/problems/' + id, undefined, 'DELETE', 'Problems')
@@ -369,21 +557,26 @@ async function click(action: string, id: string) {
     case 'add-case': el('#' + id).insertAdjacentHTML('beforeend', testRow().value); break
     case 'previous': case 'next': {
       const offset = view.offset + (action === 'next' ? 30 : -30)
+      notify('Loading submissions…')
       const list = await api<Submission[]>(token, root + '/submissions?offset=' + offset)
-      if (view?.e.id === e.id) { view.offset = offset; view.history = list; draw() }
+      if (view?.e.id === e.id && view.page === 'Submissions') { el('.toast').hidden = true; view.offset = offset; view.history = list; draw() }
       break
     }
     case 'inspect': {
-      const detail = await api<{ source: string; verdict: string; java_review?: boolean; results?: unknown[] }>(token, root + '/submissions/' + id)
-      if (view?.e.id !== e.id) return
+      const ticket = ++inspection
+      put(dialog,html`<header><h2 id="detail-title">Submission</h2><button data-action="close">Close</button></header><div id="source-load">${skeleton('Loading source',6)}</div>`)
+      dialog.showModal()
+      const detail = await api<{ source: string; verdict: string; java_review?: boolean; results?: unknown[] }>(token, root + '/submissions/' + id).catch(err=>{
+        if (ticket===inspection && dialog.open) put(el('#source-load',dialog),empty(String(err)))
+      })
+      if (!detail || !dialog.open || ticket !== inspection || view?.e.id !== e.id) return
       put(dialog, html`<header><h2 id="detail-title">${detail.verdict}</h2><button data-action="close" aria-label="Close">×</button></header>
         <pre>${detail.source}</pre>${detail.results?.map(r => html`<pre>${JSON.stringify(r, null, 2)}</pre>`)}
         ${detail.java_review && html`<p>Approve only trusted, fully reviewed Java 17 console programs. Reject unsafe or unclear code. Approval sends this submission to the organizer’s Mac.</p>
           <div class="actions"><button class="primary" data-action="approve-java" data-id="${id}">Approve for judging</button>
           <button class="danger" data-action="reject-java" data-id="${id}">Reject</button></div>`}
-        ${!detail.java_review && e.role !== 'competitor' && !['Pending', 'Rejected'].includes(detail.verdict) && html`<div class="actions"><button data-action="rejudge" data-id="${id}">Rejudge</button>
+        ${!detail.java_review && !['finished','published','archived'].includes(e.state) && e.role !== 'competitor' && !['Pending', 'Rejected'].includes(detail.verdict) && html`<div class="actions"><button data-action="rejudge" data-id="${id}">Rejudge</button>
           <button data-action="report" data-id="${id}">Report test case</button></div>`}`)
-      dialog.showModal()
       break
     }
     case 'approve-java': case 'reject-java': {
@@ -429,7 +622,13 @@ async function change(target: HTMLInputElement | HTMLSelectElement) {
   if (uid) {
     const team = view.e.users.find(u => u.id === uid)?.team_id
     if (!confirm('Update roster?')) { target.value = team || ''; return }
-    await run('/teams/' + (target.value || team) + '/members', { user_id: uid, enabled: !!target.value }, 'PUT')
+    if (busy) { target.value = team || ''; return }
+    try {
+      await run('/teams/' + (target.value || team) + '/members', { user_id: uid, enabled: !!target.value }, 'PUT')
+    } catch (error) {
+      target.value = team || ''
+      throw error
+    }
   }
 }
 
@@ -437,6 +636,15 @@ document.addEventListener('click', ev => {
   const button = (ev.target as Element).closest('button')
   if (!button) return
   const { action, id, go: page } = button.dataset
+  if (button.dataset.jump) {
+    void click('jump',button.dataset.jump).catch(notify)
+    return
+  }
+  if (action === 'cancel-reply') {
+    button.closest('form')?.reset()
+    button.closest('details')?.removeAttribute('open')
+    return
+  }
   if (page) void go(page).catch(notify)
   else if (action === 'remove-case') {
     if (confirm('Remove case?')) button.closest('.case')?.remove()
@@ -474,11 +682,12 @@ document.addEventListener('themechange', () => editor?.theme())
 let openingSession = false
 signIn(next => {
   token = next
-  if (me || openingSession) return
+  if (me || openingSession || (projection && view)) return
   openingSession = true
   el('#login-status').textContent = 'Loading your AYPC account…'
   void openSession().catch(error => {
     const detail = error instanceof Error ? error.message : String(error)
+    el('#restoring').textContent = detail + ' Reload to retry.'
     el('#login-status').textContent = detail + ' Try signing in again.'
     notify(detail)
   }).finally(() => { openingSession = false })
@@ -486,8 +695,10 @@ signIn(next => {
 icons()
 setInterval(() => { if (view && !document.hidden) tick() }, 1000)
 setInterval(() => {
-  if (!root || document.hidden || busy || polling || openingSession) return
-  if (view?.page === 'Integrity' || view?.page.startsWith('Edit/') || (view?.page === 'Setup' && view.e.state === 'draft')) return
+  if (projection && !document.hidden && token && !openingSession) return void projector()
+  if (browsing || !root || document.hidden || busy || polling || openingSession) return
+  if (view && ['draft','published','archived'].includes(view.e.state) && performance.now()-clockStart < 30000) return
+  if ((view?.page === 'Integrity' && view.e.state !== 'live') || view?.page.startsWith('Edit/') || (view?.page === 'Setup' && view.e.state === 'draft')) return
   polling = true
   void refresh().catch(err => { el('#error').textContent = String(err) }).finally(() => { polling = false })
 }, 1000 * (demo ? 4 : 12))

@@ -49,6 +49,8 @@ class Event:
         return not any((c.opens, c.closes, c.start, c.practice, c.freeze))
 
     def sync(self):
+        if self.state == "finished" and self.row["frozen"] != "":
+            self.finalize(self.row["ends"])
         c = self.cfg
         if self.state == "registration" and not self.manual and self.time >= c.closes:
             self.update(state="ready")
@@ -58,7 +60,34 @@ class Event:
             if c.freeze and self.time >= c.freeze and self.row["frozen"] is None:
                 self.update(frozen=json.dumps(self.board()))
             if self.time >= self.row["ends"]:
-                self.update(state="finished")
+                self.finalize(self.row["ends"])
+
+    def finalize(self, ended):
+        self.db.execute("""update submissions set verdict='Cancelled' where competition_id=? and
+            (verdict in ('Pending','Queued','Running','Compiling','Processing') or
+             exists (select 1 from judging_jobs where submission_id=submissions.id))""", (self.id,))
+        self.db.execute("delete from judging_jobs where submission_id in (select id from submissions where competition_id=?)", (self.id,))
+        self.update(state="finished", ends=ended, frozen="")
+        self.audit("finalize")
+
+    def standings(self, actual=None, spectator=False):
+        if self.staff and not spectator:
+            return self.board() if actual is None else actual
+        if self.cfg.hide_board:
+            return []
+        frozen = self.row["frozen"]
+        if not frozen:
+            return self.board() if actual is None else actual
+        rows = json.loads(frozen)
+        own = None
+        if self.team and not spectator:
+            current = self.board() if actual is None else actual
+            own = next((r for r in current if r["id"] == self.team["id"]), None)
+        for place, row in enumerate(rows, 1):
+            if own and row["id"] == own["id"]:
+                row.update({k: v for k, v in own.items() if k not in ("rank", "division_rank")})
+            row["rank"] = place
+        return rows
 
     def divisions(self):
         return self.db.rows("select * from divisions where competition_id=? order by name desc", self.id)
@@ -133,23 +162,34 @@ class Event:
             "Team size limits": c.minimum <= c.maximum,
             "Rules": bool(c.rules.strip()),
             "Published problems in every division": bool(divisions) and all(
-                any(d["id"] in p["divisions"] and not p["practice"] for p in problems) for d in divisions),
+                any(d["id"] in p["divisions"] and not p["practice"] and not p.get("bonus_of") for p in problems) for d in divisions),
             "Practice problems": not c.practice or any(p["practice"] for p in problems),
+            "At least one enabled language per problem": all(
+                not p.get("allowed_languages") or bool(set(p["allowed_languages"]) & set(c.languages)) for p in problems),
             "Unique languages": len(set(c.languages)) == len(c.languages)
         }
 
     def action(self, data):
         a = data.action
         require(self.admin)
-        allowed = {"register": ["draft"], "ready": ["registration"],
+        if a == "end" and self.state == "finished":
+            return
+        allowed = {"reopen": ["ready"], "register": ["draft"], "ready": ["registration"],
                    "start": ["draft", "registration", "ready"] if self.manual else ["ready"],
-                   "end": ["live"], "extend": ["live"], "freeze": ["live", "finished"],
-                   "unfreeze": ["live", "finished"], "publish": ["finished"], "archive": ["published"]}
+                   "end": ["live"], "extend": ["live"], "freeze": ["live"],
+                   "unfreeze": ["live"], "publish": ["finished"], "archive": ["published"]}
         require(self.state in allowed[a], "Invalid competition transition", 409)
         if a in ("register", "ready", "start"):
             missing = [label for label, ok in self.checklist().items() if not ok]
             require(not missing, "Complete setup first: " + ", ".join(missing), 422)
-        if a == "register":
+        if a == "reopen":
+            if not self.manual:
+                require(self.time < self.cfg.start, "Start time has passed", 409)
+                self.cfg.opens = min(self.time, self.cfg.opens)
+                self.cfg.closes = self.cfg.start
+                self.db.execute("update competition_settings set config=? where competition_id=?", (self.cfg.model_dump_json(), self.id))
+            self.update(state="registration")
+        elif a == "register":
             require(self.manual or self.time < self.cfg.closes, "Registration has already closed", 409)
             self.update(state="registration")
         elif a == "ready":
@@ -159,14 +199,15 @@ class Event:
         elif a == "extend":
             self.update(ends=self.row["ends"] + data.minutes*60000)
         elif a == "end":
-            self.update(state="finished", ends=self.time)
+            self.finalize(self.time)
         elif a == "freeze":
             require(not self.row["frozen"], "Already frozen", 409)
             self.update(frozen=json.dumps(self.board()))
         elif a == "unfreeze":
             self.update(frozen="")
         elif a == "publish":
-            require(not self.pending(), "Wait for pending jobs", 409)
+            if self.pending():
+                self.finalize(self.row["ends"])
             self.update(state="published", frozen="")
         else:
             self.update(state="archived")

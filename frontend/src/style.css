@@ -367,3 +367,22 @@ dialog::backdrop, .shade { background: #070b14a6; }
 #integrity > div { min-width: 0; }
 #integrity td p { max-width: 44ch; overflow-wrap: anywhere; }
 #evidence pre { max-height: 50vh; overflow: auto; }
+
+.site-brand { display:inline-flex; align-items:center; min-height:40px; }
+th:not(.number) { text-align:left; }
+th,td { vertical-align:middle; }
+td .problem-link { min-width:min(12rem,42vw); max-width:36rem; white-space:normal; height:auto; }
+.skeleton { padding-block:16px; color:var(--muted); }
+.skeleton div { margin-top:10px; height:32px; background:var(--soft); }
+.skeleton div:last-child { width:68%; }
+.statement img { max-width:100%; height:auto; }
+.event-alert, .quote { border-left:3px solid var(--accent); padding:10px 14px; background:var(--soft); margin-bottom:12px; overflow-wrap:anywhere; }
+.quote { text-align:left; white-space:normal; height:auto; max-width:100%; }
+.item:target,.item.highlight { outline:2px solid var(--focus); }
+.counters { display:flex; flex-wrap:wrap; gap:16px; font-variant-numeric:tabular-nums; }
+.counters b { display:inline-block; min-width:3ch; }
+.spectator { font-size:clamp(16px,1.6vw,28px); }
+.spectator table,.spectator th { font-size:inherit; }
+#page:has(.spectator) { max-width:none; }
+.shell:has(.spectator) { grid-template-columns:minmax(0,1fr); }
+.shell:has(.spectator) #workspace-sidebar { display:none; }

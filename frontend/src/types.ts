@@ -5,6 +5,7 @@ export interface User {
 }
 export interface Profile extends User { languages: Registry; demo: boolean; mock: boolean; worker_mode?: boolean; reviewed_java?: boolean; worker_languages?: string[] | null }
 export interface Settings {
+  hide_board: boolean
   integrity: Policy
   description: string; rules: string; logo: string; accent: string
   opens: number; closes: number; start: number; duration: number; practice: number; freeze: number
@@ -16,6 +17,8 @@ export interface Division { id: string; name: string; eligibility: string; restr
 export interface Team { id: string; name: string; school: string; division_id: string; invite: string; approved: number; size: number }
 export interface Example { stdin: string; expected: string }
 export interface Problem {
+  bonus_of?: string; prize_only?: boolean; prize?: string; eligibility?: string; assets?: string[]
+  language_seconds?: Record<string, number>; allowed_languages?: string[]
   id: string; code: string; title: string; description: string; input_format: string; output_format: string
   constraints: string; difficulty: string; points: number; divisions: string[]; examples: Example[]; tests: Example[]
   reference_source: string; reference_language: string; seconds?: number; memory?: number; published: boolean; practice: boolean
@@ -25,12 +28,17 @@ export interface Entry {
   reached: number; rank: number; parts: Record<string, { points: number; solved: boolean; attempts: number }>
 }
 export interface Submission {
+  problem_id: string
   id: string; team: string | null; code: string; language: string; verdict: string; submitted: number; passed: number; total: number; attempt: number
 }
 export interface Question {
+  staff_origin?: boolean; can_reply?: boolean
+  replies?: { id: string; parent_id: string; staff: number; message: string; sent: number }[]
   id: string; problem_id?: string; team_id?: string; message: string; answer?: string; shared: number; resolved: number; updated: number
 }
 export interface EventData {
+  preview?: boolean; members?: string[]
+  winners?: {team:string;problem_id:string;language:string}[]
   needs_agreement?: boolean
   id: string; name: string; config: Settings; state: string; started: number; ends: number; now: number; frozen: boolean
   role: 'admin' | 'competitor' | 'judge'; team: Team | null; eligible: boolean; mine: Entry | null

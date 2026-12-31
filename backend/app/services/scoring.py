@@ -1,16 +1,16 @@
 """Scores are derived from final verdicts inside the competition transaction."""
 from collections import defaultdict
 
-OPEN = {"Pending", "Queued", "Running"}
+OPEN = {"Pending", "Queued", "Running", "Compiling", "Processing"}
 ERROR = "Internal Judging Error"
 
 
 def rank(teams, problems, submissions, config):
     by_team = defaultdict(list)
     for item in sorted(submissions, key=lambda s: (s["submitted"], s["id"])):
-        if item["team_id"] and item["verdict"] not in OPEN | {ERROR}:
+        if item["team_id"] and item["verdict"] not in OPEN | {ERROR, "Cancelled", "Canceled"}:
             by_team[item["team_id"]].append(item)
-    values = {p["id"]: p["points"] for p in problems if p["published"] and not p["practice"]}
+    values = {p["id"]: p["points"] for p in problems if p["published"] and not p["practice"] and not p.get("prize_only")}
     rows = []
     for team in teams:
         if not team["approved"] or team["size"] < config.minimum:
@@ -45,7 +45,8 @@ def rank(teams, problems, submissions, config):
 
     counts = defaultdict(int)
     rows.sort(key=key)
-    for row in rows:
+    for place, row in enumerate(rows, 1):
         counts[row["division_id"]] += 1
-        row["rank"] = counts[row["division_id"]]
+        row["rank"] = place
+        row["division_rank"] = counts[row["division_id"]]
     return rows

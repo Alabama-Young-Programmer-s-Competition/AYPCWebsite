@@ -1,12 +1,14 @@
 <div id="main-content" class="portal-content" tabindex="-1">
-  <main id="login" class="login">
+  <div id="restoring" class="login" role="status">Restoring your session…</div>
+  <main hidden id="login" class="login">
     <div>
-      <h1>Competition portal</h1>
-      <p>Sign in to register for an event or access your competition workspace.</p>
+      <h1 id="auth-title">Sign in to AYPC</h1>
+      <p id="auth-intro">Use your existing competition account.</p>
       <div id="demo-users" hidden></div>
       <form id="credentials">
         <label>Email<input type="email" name="email" required autocomplete="email"></label>
         <label>Password<input type="password" name="password" required minlength="8" autocomplete="current-password"></label>
+        <label hidden id="repeat">Confirm password<input type="password" autocomplete="new-password" disabled required></label>
         <button class="primary" type="submit">Sign in</button>
         <button class="link" type="button" data-action="signup">Create account</button>
       </form>
@@ -20,6 +22,7 @@
       <label for="competitions">Competition</label>
       <select id="competitions"></select>
       <button class="add" data-action="create" hidden><i data-lucide="plus"></i>New competition</button>
+      <button data-action="discover">Find competitions</button>
       <small id="nav-label">Workspace</small>
       <nav id="workspace-nav" aria-label="Workspace"></nav>
       <div class="account">
@@ -36,7 +39,7 @@
       <div class="workspace-page">
         <p class="demo" hidden></p>
         <p class="error" id="error" role="alert"></p>
-        <div id="page">Loading workspace…</div>
+        <div id="events-status" role="status"></div><div id="page">Loading workspace…</div>
       </div>
     </main>
   </div>

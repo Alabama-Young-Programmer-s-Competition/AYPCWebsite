@@ -52,3 +52,14 @@ Run a staging rehearsal before hosting students. The managed integrations and se
 ## Competition integrity
 
 Apply migration 004 and schedule expiry cleanup as described in [Database](docs/DATABASE.md). In a draft, open **Setup → Integrity settings**, select only the checks you need, and save. All switches default off. The agreement, monitoring and review queue apply to the live round. Review activity under **Integrity**. After the event, select a problem to run a similarity scan. See [Integrity](docs/INTEGRITY.md) for the review process and limits.
+
+## Hosting and registration
+
+Apply [migration 005](supabase/migrations/005_competition.sql) after 004 before upgrading the API. See [Database](docs/DATABASE.md). Sign in and use **Find competitions** to register or join with a team invite. Teammates see the part of each member's email before the @ symbol.
+
+- **Overview** provides a signed-in spectator display and a read-only administrator preview for a selected team after acknowledgment. Use a dedicated ordinary account for projection.
+- **Reopen registration** returns a ready competition to registration while keeping its teams. Scheduled events reopen through the scheduled start. Manual events wait for the next admin action.
+- **Setup** supports edits through the live round. Scoring changes affect existing results. Use Extend time to adjust a running clock. Deleting an event requires typing its name and permanently removes its event records, including review and audit history.
+- **Problems** supports an introductory statement, separate constraints, examples, a PNG diagram and a downloadable PDF. To use Typst, export a PDF in your authoring environment and attach it. The repository has no bundled Typst runtime or sandboxed compiler. Existing sanitized Markdown stays readable. Each attachment has a 1 MiB limit and PNG dimensions are limited to 4096 per side. Use trusted author-provided PDFs. Signature checks cannot certify PDF content.
+- To create a bonus, choose a published main problem in **Bonus challenge**. Give the variant its own title, tests, divisions, eligibility and reward. Prize-only variants contribute zero points, solves or penalties. The accepted entries table lists candidates for manual eligibility review. Language restrictions are enforced on submission.
+- **End early** and the scheduled deadline both cancel unfinished attempts, including pending Java reviews. Finish any desired reviews and rejudging before ending. Standings then show final placements when visible. Select **Publish results** to publish explicitly.

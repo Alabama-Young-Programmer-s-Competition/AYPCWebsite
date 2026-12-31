@@ -50,3 +50,7 @@ export function table(head: string[], rows: Markup[], message = 'No records yet'
   return html`<div class="table-scroll" tabindex="0"><table><thead><tr>${head.map(h => html`<th scope="col" class="${numeric.includes(h) ? 'number' : ''}">${h}</th>`)}</tr></thead>
   <tbody>${rows}</tbody></table></div>`
 }
+
+export function skeleton(label: string, rows = 4) {
+  return html`<div class="skeleton" role="status">${label}…${Array.from({length:rows}, () => html`<div></div>`)}</div>`
+}

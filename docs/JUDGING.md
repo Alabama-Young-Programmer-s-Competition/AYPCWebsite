@@ -26,10 +26,14 @@ In Problems, add the private test inputs and expected outputs, then save. The sa
 - Each case has an independent leased job. One worker call claims at most eight jobs, using SKIP LOCKED in PostgreSQL. It either sends a new execution or polls a token. No background loop is required.
 - Judge0 claims expire after 30 seconds. Organizer worker leases expire after 75 seconds to leave time for compilation and execution. Pending provider executions return to the queue after one second. Transient failures back off exponentially. Four failures or exhaustion of the polling budget produces an internal error. The first failing case in input order sets the verdict unless an internal error occurs.
 - The service uses authenticated polling. There is no public callback handler. Each completion must match a current lease. Repeated deliveries, stale leases and old rejudge generations cannot add duplicate points. A crash between upstream acceptance and token persistence can cause duplicate provider charges. Monitor usage.
-- Rejudge from the submission detail dialog to recompute all tests. The submission keeps its timestamp. Inspect recurring internal errors before publishing.
+- Before the event ends, rejudge from the submission detail dialog to recompute all tests. The submission keeps its timestamp. Inspect recurring internal errors before publishing.
 
 ## Ranking policy
 
 For each scored problem, take the best earned points through the first acceptance. Default scoring requires every case. Partial scoring floors points multiplied by passed/total. Optional penalty points apply to each judged incorrect submission before the first solve, including unsolved problems. The overall score cannot be negative. Internal errors and incomplete submissions do not count. Practice and reference runs never affect standings.
 
 Rank by score within each division. Optional solved-count or fewest-attempts preferences come before time. The default time key is the original timestamp of the last improvement in earned points. Penalties do not reset it. Team name and ID break residual ties. Replacing a verdict recomputes these keys from the ordered submission history.
+
+### Finalization and provider changes
+
+Language-specific seconds take precedence over problem seconds and then competition seconds. The submission language is checked against competition and problem policy. Preserve these rules in a future DOMjudge adapter. Keep bonus variants as distinct problems. On finish, cancellation invalidates job leases and a late callback fails its lease check. Current providers can finish external work after cancellation. A future adapter should also cancel external runs when supported and retain the server-side finalization guard. As with scheduled starts, the next event transaction materializes a timed finish. Worker claims exclude expired live competitions.

@@ -86,7 +86,7 @@ export function bindIntegrity(host: HTMLElement, e: EventData, request: Request)
     const rows = items.map(x => html`<tr>
       <td>${new Date(x.occurred).toLocaleString()}</td>
       <td>${teamName(x.team_id)}${x.other_team && html` / ${teamName(x.other_team)}`}</td>
-      <td>${e.problems.find(p => p.id === x.problem_id)?.code || '—'} ${x.language}</td>
+      <td>${e.problems.find(p => p.id === x.problem_id)?.title || '—'} ${x.language}</td>
       <td>${kinds[x.kind]} ${x.amount != null && html`· ${x.amount} chars`}<p>${x.reason}</p></td>
       <td>${x.status && states[x.status]}</td><td>
         ${(x.has_evidence || x.status || (x.kind === 'submit' && e.config.integrity.manual_review)) &&

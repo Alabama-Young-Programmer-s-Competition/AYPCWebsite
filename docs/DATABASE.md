@@ -31,3 +31,9 @@ select cron.schedule('aypc-integrity-retention', '*/15 * * * *',
 ```
 
 The function removes at most 5,000 expired rows per call. Verify the job runs and adjust frequency for volume. For development SQLite databases remove expired fixtures according to your local data policy. The policy covers agreement, telemetry, review notes, comparison excerpts and snapshots. Original submissions, operational audit logs and backups have separate lifetimes.
+
+### Competition migration 005
+
+Run supabase/migrations/005_competition.sql once in the Supabase SQL editor after 004, before changing the API deployment. It adds problem_assets, clarification_replies and four indexes. Both new tables use RLS with direct client access revoked. Existing competitions and problem IDs remain valid. New settings and bonus metadata use existing JSON documents. The portable DDL above the PostgreSQL-only marker plus COMMIT can upgrade an existing SQLite sandbox. New SQLite fixtures apply this automatically.
+
+Problem files use base64 text outside the regularly polled dashboard. PNG and PDF responses require problem visibility. Replies inherit access from their question. A private thread with replies cannot be converted to a public question. Deletion runs under the organization-scoped competition lock with children removed first, including integrity evidence and audit records. Profile and organization rows survive.

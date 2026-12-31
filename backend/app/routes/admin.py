@@ -75,8 +75,24 @@ def record_job(data: WorkerResult):
 
 @admin.put("")
 def configure(data: Competition, e=Depends(event)):
-    management.draft(e)
+    require(e.admin and e.state in ("draft", "registration", "ready", "live"))
     c = data.config
+    previous = e.cfg.model_dump()
+    changed = [key for key, value in c.model_dump().items() if value != previous[key]]
+    if e.row["name"] != data.name:
+        changed.append("name")
+    if e.state != "draft":
+        require(c.minimum <= c.maximum and c.rules.strip(), "Check rules and team limits", 422)
+        if e.state == "live":
+            require((c.start,c.opens,c.closes,c.duration,c.practice) ==
+                    (e.cfg.start,e.cfg.opens,e.cfg.closes,e.cfg.duration,e.cfg.practice),
+                    "Use Extend time during the live round", 409)
+        else:
+            require(not any((c.start,c.opens,c.closes,c.practice,c.freeze)) or
+                    (0 < c.opens < c.closes <= c.start and c.start > e.time and
+                     (not c.practice or c.opens <= c.practice < c.start)), "Invalid schedule", 422)
+        require(all(not p.get("allowed_languages") or set(p["allowed_languages"]) & set(c.languages)
+                    for p in e.problems()), "Keep a supported language for each challenge", 422)
     if worker_mode():
         worker.require_supported(c.languages)
         available = {"python", *e.cfg.languages} | worker.languages(e.db, require_online=False).keys()
@@ -86,8 +102,10 @@ def configure(data: Competition, e=Depends(event)):
             "Existing teams conflict with these settings", 409)
     e.update(name=data.name)
     e.db.execute("update competition_settings set config=? where competition_id=?", (c.model_dump_json(), e.id))
-    e.audit("configure")
+    e.audit("configure", ",".join(changed))
     e.cfg = c
+    if e.state != "draft":
+        return None
     snapshot = management.setup_snapshot(e)
     snapshot["board"] = e.board(teams, snapshot["problems"])
     return snapshot

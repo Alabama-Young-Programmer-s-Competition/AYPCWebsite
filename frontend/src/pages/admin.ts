@@ -7,7 +7,7 @@ import { teams, connectivity, scheduled, controlsFor } from './contest'
 const sections: Record<string, Partial<Record<keyof Settings, string>>> = {
   'Description and branding': { description: 'Description', logo: 'Logo URL (HTTPS)', accent: 'Accent color' },
   Teams: { minimum: 'Minimum size', maximum: 'Maximum size', capacity: 'Maximum teams', self_register: 'Self-registration', approval: 'Require approval', require_school: 'Require school' },
-  Scoring: { partial: 'Partial credit', penalty: 'Points lost per incorrect attempt', tiebreak: 'Tiebreaker' },
+  Scoring: { hide_board: 'Hide standings', partial: 'Partial credit', penalty: 'Points lost per incorrect attempt', tiebreak: 'Tiebreaker' },
   Judging: { seconds: 'Time limit (s)', memory: 'Memory (MB)', comparison: 'Output comparison' }
 }
 const dates = ['opens', 'closes', 'start', 'practice', 'freeze']
@@ -89,16 +89,16 @@ function launch(e: EventData) {
 }
 
 export function setup({ e, me }: View) {
-  const locked = e.state !== 'draft'
+  const locked = ['finished','published','archived'].includes(e.state)
   const c = e.config
   const config = html`<form class="pad" data-form="settings"><fieldset ${locked && 'disabled'}>
     <div class="fields"><label>Competition name<input name="name" value="${e.name}" required></label>
-    <label>Duration (minutes)<input name="duration" type="number" min="1" max="1440" value="${c.duration}" required></label></div>
+    <label>Duration (minutes)<input name="duration" ${e.state === 'live' && 'readonly'} type="number" min="1" max="1440" value="${c.duration}" required></label></div>
     ${setting('rules', 'Competition rules', c.rules)}
     <div><h3>Languages</h3><div class="actions" id="language-options">${languageOptions(me, c.languages)}</div>
     ${me.worker_mode && !locked && html`<p>Use Check under Judge to find more languages.</p>`}</div>
     ${me.reviewed_java && html`<p>Review Java submissions before they run under Submissions.</p>`}
-    <div class="form-section">${check('scheduled', 'Schedule an automatic start', scheduled(c))}
+    <div class="form-section" ${e.state === 'live' && 'hidden'}>${check('scheduled', 'Schedule an automatic start', scheduled(c))}
       <p id="manual-help" ${scheduled(c) && 'hidden'}>Start now with existing teams, or open registration and start when everyone is ready.</p>
       <div id="schedule" ${!scheduled(c) && 'hidden'}>
         <p>Local time. Open registration after saving to activate this schedule.</p>
@@ -115,12 +115,13 @@ export function setup({ e, me }: View) {
       <div class="fields">${Object.entries(thresholds).map(([key, label]) => setting('integrity_' + key, label, c.integrity[key as keyof Policy]))}</div>
       <p>History records editor snapshots. Choose 1–90 days of retention. Scans use 50–100% similarity.</p>
     </details>`}
+    ${e.state !== 'draft' && !locked && html`<p>Changing scoring, languages or team limits can affect existing results and eligibility. Changes are logged. Use Extend time for a live round.</p>`}
     <div class="actions save-row"><button class="primary">${locked ? 'Settings locked' : 'Save settings'}</button>
-      <span id="save-state" role="status">${locked ? 'Registration has opened.' : ''}</span></div>
+      <span id="save-state" role="status">${locked ? 'Results are locked.' : ''}</span></div>
   </fieldset></form>`
   return html`<div class="overview"><div>${panel('Competition settings', config)}
-    ${panel('Divisions', html`<div class="pad">${e.divisions.map(d => divisionForm(locked, d))}${!locked && divisionForm(false)}</div>`)}</div>
-    <div>${panel('Launch checklist', launch(e))}${panel('Provider', html`<div class="pad">${connectivity()}</div>`)}</div></div>`
+    ${panel('Divisions', html`<div class="pad">${e.divisions.map(d => divisionForm(e.state !== 'draft', d))}${e.state === 'draft' && divisionForm(false)}</div>`)}</div>
+    <div><button class="danger" data-action="delete-event">Delete competition</button>${panel('Launch checklist', launch(e))}${panel('Provider', html`<div class="pad">${connectivity()}</div>`)}</div></div>`
 }
 
 export function people(e: EventData) {
@@ -147,7 +148,7 @@ export function testRow(item?: Example) {
 export function problemForm({ e, problem: p, me }: View) {
   return panel('', html`<form class="pad" data-form="problem">
     <div class="fields">
-      <label>Identifier<input name="code" required value="${p?.code}"></label>
+
       <label>Title<input name="title" required value="${p?.title}"></label>
       <label>Difficulty<select name="difficulty">${['Easy', 'Medium', 'Hard'].map(x => option(x, x, p?.difficulty === x))}</select></label>
       <label>Points<input name="points" type="number" min="1" value="${p?.points || 100}" required></label>
@@ -156,8 +157,24 @@ export function problemForm({ e, problem: p, me }: View) {
     </div>
     <div class="actions">${e.divisions.map(d => check('divisions', d.name, !p || p.divisions.includes(d.id), d.id))}</div>
     ${(['description', 'input_format', 'output_format', 'constraints'] as const).map(k => html`
-      <label class="capitalize">${k === 'description' ? 'Statement (Markdown)' : k.replace('_', ' ')}
+      <label class="capitalize">${k === 'description' ? 'Statement or PDF introduction' : k.replace('_', ' ')}
       <textarea name="${k}" rows="${k === 'description' ? 7 : 2}" ${k === 'description' && 'required'}>${p?.[k]}</textarea></label>`)}
+    <div class="fields">${['pdf','png'].map(kind => html`<label>${kind === 'pdf' ? 'Statement PDF' : 'Diagram PNG'} · 1 MiB
+      <input type="file" name="${kind}" accept=".${kind}"></label>
+      ${p?.assets?.includes(kind) && check('remove_'+kind,'Remove saved '+kind)}`)}</div>
+    <button type="button" data-action="preview-text">Preview statement</button>
+    <details class="form-section"><summary>Language limits and eligibility</summary>
+      <p>Leave language selections empty to allow all enabled languages. Blank limits use the problem or competition default.</p>
+      ${Object.entries(me.languages).map(([id,l]) => html`<div class="fields">${check('allowed_languages',l.name,p?.allowed_languages?.includes(id),id)}
+      <label>${l.name} seconds<input name="limit_${id}" type="number" min=".1" max="10" step=".1" value="${p?.language_seconds?.[id]}"></label></div>`)}
+    </details>
+    <details class="form-section" ${p?.bonus_of && 'open'}><summary>Bonus challenge</summary>
+      <label>Base problem<select name="bonus_of"><option value="">Standard problem</option>
+      ${e.problems.filter(x => x.id !== p?.id && x.published && !x.practice && !x.bonus_of).map(x=>option(x.id,x.title,x.id===p?.bonus_of))}</select></label>
+      <label>Prize<input name="prize" value="${p?.prize}"></label>
+      <label>Eligibility requirements<input name="eligibility" value="${p?.eligibility}"></label>
+      ${check('prize_only','Prize only · exclude from standings',p?.prize_only)}
+    </details>
     <h3 class="form-section">Public examples</h3><div id="examples">${p?.examples.map(testRow)}</div>
     <button type="button" data-action="add-case" data-id="examples">Add example</button>
     <h3 class="form-section">Private tests</h3><label>Replace with JSON file<input type="file" id="import" accept=".json"></label>
@@ -186,13 +203,32 @@ function cases(name: string) {
   }))
 }
 
-export function problemData(data: FormData) {
+export async function problemData(data: FormData) {
+  const files: Record<string,string> = {}
+  for (const kind of ['pdf','png']) {
+    const file = data.get(kind) as File
+    if (file?.size) {
+      if (file.size > 1048576) throw Error('Choose a file up to 1 MiB.')
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      let binary = ''
+      for (let i=0; i<bytes.length; i+=8192) binary += String.fromCharCode(...bytes.subarray(i,i+8192))
+      files[kind] = btoa(binary)
+    } else if (data.has('remove_'+kind)) files[kind] = ''
+    data.delete(kind)
+    data.delete('remove_'+kind)
+  }
+  const language_seconds: Record<string,number> = {}
+  for (const key of Array.from(data.keys())) if (key.startsWith('limit_')) {
+    if (data.get(key)) language_seconds[key.slice(6)] = Number(data.get(key))
+    data.delete(key)
+  }
   const release = data.get('release')
   data.delete('release')
   data.delete('stdin')
   data.delete('expected')
   return {
-    ...Object.fromEntries(data), examples: cases('examples'), tests: cases('tests'), divisions: data.getAll('divisions'),
+    ...Object.fromEntries(data), files, language_seconds, allowed_languages: data.getAll('allowed_languages'),
+    bonus_of: data.get('bonus_of') || null, prize_only: data.has('prize_only'), examples: cases('examples'), tests: cases('tests'), divisions: data.getAll('divisions'),
     points: Number(data.get('points')), memory: Number(data.get('memory')) || null, seconds: Number(data.get('seconds')) || null,
     published: release === 'main' || release === 'practice', practice: release === 'practice' || release === 'practice-draft'
   }

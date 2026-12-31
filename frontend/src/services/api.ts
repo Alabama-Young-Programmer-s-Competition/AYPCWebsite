@@ -12,7 +12,7 @@ export const demo = settings.demo
 export const auth = !demo && settings.supabaseUrl && settings.publishableKey
   ? createClient(settings.supabaseUrl, settings.publishableKey).auth : null
 
-export async function api<T>(token: string, path: string, method = 'GET', body?: unknown): Promise<T> {
+async function request<T>(token: string, path: string, method = 'GET', body?: unknown): Promise<T> {
   let response: Response
   try {
     response = await fetch(settings.apiUrl + path, {
@@ -32,4 +32,20 @@ export async function api<T>(token: string, path: string, method = 'GET', body?:
   }
   if (path.endsWith('/export')) return await response.blob() as T
   return response.json()
+}
+
+const pending = new Map<string,Promise<unknown>>()
+export function api<T>(token: string, path: string, method = 'GET', body?: unknown): Promise<T> {
+  if (method !== 'GET') {
+    pending.clear()
+    return request<T>(token,path,method,body)
+  }
+  const key = token + ' ' + path
+  const existing = pending.get(key)
+  if (existing) return existing as Promise<T>
+  const result = request<T>(token,path).finally(() => {
+    if (pending.get(key) === result) pending.delete(key)
+  })
+  pending.set(key,result)
+  return result
 }

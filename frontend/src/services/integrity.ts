@@ -66,7 +66,7 @@ export class BufferQueue {
 export function monitor(w: View, send: (events: Item[]) => Promise<unknown>, notify: (text: string) => void) {
   const { e } = w
   const c = e.config.integrity
-  if (e.role !== 'competitor' || !e.team || !e.eligible || e.needs_agreement || e.state !== 'live' || !c || !tracking(c)) return
+  if (e.preview || e.role !== 'competitor' || !e.team || !e.eligible || e.needs_agreement || e.state !== 'live' || !c || !tracking(c)) return
   const key = 'aypc:events:' + JSON.stringify([w.me.id, e.id, e.team.id])
   const queue = new BufferQueue(key, send)
   const abort = new AbortController()

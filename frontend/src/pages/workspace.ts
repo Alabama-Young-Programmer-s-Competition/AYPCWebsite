@@ -41,14 +41,18 @@ export function shell({ page, e, me, problem }: View) {
   }
   const messagesButton = el('[data-go=Messages]', nav)
   el('.dot', messagesButton).hidden = !unread
+  const newest = e.questions[0]
+  const reply = newest?.replies?.at(-1)
+  const target = latest === newest?.updated ? (reply?.sent === latest ? reply.id : newest.id) : e.notices[0]?.id
+  messagesButton.dataset.jump = unread && target ? target : ''
   if (unread) messagesButton.setAttribute('aria-label', 'Messages, unread updates')
   else messagesButton.removeAttribute('aria-label')
   const overviewPage = section === 'Overview'
   const solvedProblem = section === 'Solve' ? e.problems.find(p => p.id === problemId) : undefined
   const headings: Record<string, string> = {
     Overview: e.name,
-    Solve: solvedProblem ? solvedProblem.code + ' · ' + solvedProblem.title : 'Problem workspace',
-    Edit: problem ? problem.code + ' · ' + problem.title : 'New problem',
+    Solve: solvedProblem ? solvedProblem.title : 'Problem workspace',
+    Edit: problem ? problem.title : 'New problem',
     Leaderboard: ['published', 'archived'].includes(e.state) ? 'Final results' : 'Standings',
     Submissions: 'Submission history'
   }
@@ -78,6 +82,10 @@ export function content(w: View) {
 export function render(w: View) {
   shell(w)
   put('#page', html`${disclosure(w.e)}${!w.e.needs_agreement && content(w)}`)
+  el('[data-action=create]').hidden = !w.me.admin || !!w.e.preview
+  if (w.e.preview) {
+    el('#page').querySelectorAll('form, [data-action=inspect], [data-action=next], [data-action=previous]').forEach(node=>node.remove())
+  }
   if (w.page.startsWith('Solve/') && document.getElementById('markdown')) {
     const p = w.e.problems.find(x => x.id === w.page.split('/')[1])
     if (p) renderMarkdown(p.description)

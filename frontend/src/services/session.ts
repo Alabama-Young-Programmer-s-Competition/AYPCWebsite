@@ -5,7 +5,12 @@ import { el, html, put, icon } from '../components/ui'
 export function signIn(start: (token: string) => void) {
   const form = el<HTMLFormElement>('#credentials')
   const status = el('#login-status')
+  function ready(signedIn: boolean) {
+    el('#restoring').hidden = true
+    el('#login').hidden = signedIn
+  }
   if (demo) {
+    ready(!!sessionStorage.account)
     form.hidden = true
     el('#demo-users').hidden = false
     put('#demo-users', html`<p>Local demo · Choose an account</p>
@@ -18,6 +23,7 @@ export function signIn(start: (token: string) => void) {
     return
   }
   if (!auth) {
+    ready(false)
     form.hidden = true
     status.textContent = 'Configure Supabase Auth or enable the local demo. See README.md.'
     return
@@ -27,6 +33,10 @@ export function signIn(start: (token: string) => void) {
   const toggle = el<HTMLButtonElement>('[data-action="signup"]')
   toggle.onclick = () => {
     register = !register
+    el('#auth-title').textContent = register ? 'Create your AYPC account' : 'Sign in to AYPC'
+    el('#auth-intro').textContent = register ? 'Register with an email you can verify.' : 'Use your existing competition account.'
+    el('#repeat').hidden = !register
+    el<HTMLInputElement>('#repeat input').disabled = !register
     toggle.textContent = register ? 'Back to sign in' : 'Create account'
     el('[type=submit]', form).textContent = register ? 'Register' : 'Sign in'
     el('input[name=password]', form).setAttribute('autocomplete', register ? 'new-password' : 'current-password')
@@ -37,6 +47,10 @@ export function signIn(start: (token: string) => void) {
     const submit = el<HTMLButtonElement>('[type=submit]', form)
     if (submit.disabled) return
     const creatingAccount = register
+    if (register && el<HTMLInputElement>('#repeat input').value !== el<HTMLInputElement>('[name=password]').value) {
+      status.textContent = 'Passwords must match.'
+      return
+    }
     submit.disabled = toggle.disabled = true
     status.textContent = creatingAccount ? 'Creating your account…' : 'Signing in…'
     const data = new FormData(form)
@@ -50,6 +64,7 @@ export function signIn(start: (token: string) => void) {
   }
   client.onAuthStateChange((event: AuthChangeEvent, session: Session | null) => {
     if (session) start(session.access_token)
+    else if (event === 'INITIAL_SESSION') ready(false)
     else if (event === 'SIGNED_OUT') location.reload()
   })
 }

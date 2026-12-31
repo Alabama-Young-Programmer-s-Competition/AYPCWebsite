@@ -1,4 +1,5 @@
 from typing import Annotated, Literal
+from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
@@ -65,6 +66,7 @@ class Review(Model):
 
 class Settings(Model):
     integrity: Integrity = Field(default_factory=Integrity)
+    hide_board: bool = False
     description: str = ""
     rules: str = ""
     logo: str = Field("", pattern=r"^(https://[^\s]+)?$", max_length=500)
@@ -122,7 +124,14 @@ class Example(Model):
 
 
 class Problem(Model):
-    code: str = Field(pattern="^[A-Za-z0-9_-]{1,24}$")
+    files: dict[Literal["png","pdf"], Annotated[str, Field(max_length=1450000)]] = Field(default_factory=dict)
+    language_seconds: dict[Language, TimeLimit] = Field(default_factory=dict)
+    bonus_of: Name | None = None
+    allowed_languages: list[Language] = Field(default_factory=list, max_length=4)
+    prize: str = Field("", max_length=500)
+    eligibility: str = Field("", max_length=500)
+    prize_only: bool = False
+    code: str = Field(default_factory=lambda: uuid4().hex[:20], pattern="^[A-Za-z0-9_-]{1,24}$")
     title: Name
     description: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=30000)]
     input_format: str = ""
@@ -168,7 +177,7 @@ class WorkerResult(BaseModel):
 
 
 class Action(Model):
-    action: Literal["register", "ready", "start", "extend", "end", "freeze", "unfreeze", "publish", "archive"]
+    action: Literal["reopen", "register", "ready", "start", "extend", "end", "freeze", "unfreeze", "publish", "archive"]
     minutes: int = Field(15, ge=1, le=360)
 
 
@@ -177,7 +186,12 @@ class Notice(Model):
 
 
 class Question(Notice):
+
     problem_id: Name | None = None
+
+
+class Reply(Notice):
+    parent_id: Name
 
 
 class Answer(Model):
