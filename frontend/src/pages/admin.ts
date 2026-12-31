@@ -1,11 +1,10 @@
 import type { View, Settings, Division, Example, EventData, Profile } from '../types'
-import { html, table, badge, icon, panel, check, option, el } from '../components/ui'
+import { html, table, badge, panel, check, option, el } from '../components/ui'
 import { dateInput } from '../services/utils'
-import { teams, connectivity } from './contest'
+import { teams, connectivity, scheduled, controlsFor } from './contest'
 
 const sections: Record<string, Partial<Record<keyof Settings, string>>> = {
-  General: { description: 'Description', rules: 'Rules', logo: 'Logo URL (HTTPS)', accent: 'Accent color' },
-  Schedule: { opens: 'Registration opens', closes: 'Registration closes', start: 'Scheduled start', duration: 'Minutes', practice: 'Practice starts (optional)', freeze: 'Leaderboard freeze (optional)' },
+  'Description and branding': { description: 'Description', logo: 'Logo URL (HTTPS)', accent: 'Accent color' },
   Teams: { minimum: 'Minimum size', maximum: 'Maximum size', capacity: 'Maximum teams', self_register: 'Self-registration', approval: 'Require approval', require_school: 'Require school' },
   Scoring: { partial: 'Partial credit', penalty: 'Points lost per incorrect attempt', tiebreak: 'Tiebreaker' },
   Judging: { seconds: 'Time limit (s)', memory: 'Memory (MB)', comparison: 'Output comparison' }
@@ -27,7 +26,13 @@ export function settingsData(data: FormData, config: Settings) {
     const raw = String(data.get(k) || '')
     result[k] = dates.includes(k) ? Date.parse(raw) || 0 : typeof v === 'boolean' ? data.has(k) : typeof v === 'number' ? Number(raw) : raw
   }
+  if (!data.has('scheduled')) {
+    for (const key of dates) result[key] = 0
+  } else if (!result.opens || !result.closes || !result.start) {
+    throw Error('Enter all three schedule times or turn off automatic scheduling.')
+  }
   result.languages = data.getAll('languages')
+  if (!data.has('languages')) throw Error('Choose at least one language.')
   return { name: data.get('name'), config: result }
 }
 
@@ -48,24 +53,62 @@ export function languageOptions(me: Profile, selected: string[]) {
     .map(([id, language]) => check('languages', language.name, selected.includes(id), id))}`
 }
 
+function launch(e: EventData) {
+  const missing = Object.keys(e.checklist).filter(key => !e.checklist[key])
+  const divisions = e.divisions.filter(d => !e.problems.some(p =>
+    p.published && !p.practice && p.divisions.includes(d.id)))
+  const candidate = e.problems.find(p => divisions.some(d => p.divisions.includes(d.id)))
+  const hints: Record<string, string> = {
+    Rules: 'Add the competition rules and save.',
+    'Registration and start times': 'Open registration before it closes. Start at or after closing.',
+    'Practice window': 'Start practice during registration or before the contest begins.',
+    'Freeze within contest': 'Set the freeze between the start and end.',
+    'Team size limits': 'Minimum team size must not exceed the maximum.',
+    'Published problems in every division': 'Publish a main round problem for ' + divisions.map(d => d.name).join(', ') + '.',
+    'Practice problems': 'Publish a practice problem or clear the practice time.'
+  }
+  const beforeStart = ['draft', 'registration', 'ready'].includes(e.state)
+  return html`<div class="pad stack" aria-live="polite">
+    ${missing.map(key => html`<p>${hints[key] || key}</p>`)}
+    ${candidate && e.state === 'draft' && html`<div>
+      <p>Under Availability, choose “Publish for the main round” and save.</p>
+      <button class="link" data-go="Edit/${candidate.id}">Edit ${candidate.title}</button></div>`}
+    ${!missing.length && beforeStart && html`<strong class="success">Setup complete · ${e.config.duration} minutes</strong>
+      <p>${e.teams.length} teams registered. ${scheduled(e.config) ? 'Scheduled start: ' + new Date(e.config.start).toLocaleString() : 'You control when the clock starts.'}</p>
+      ${controlsFor(e)}`}
+    ${!beforeStart && html`<button data-go="Overview">Go to contest controls</button>`}
+    ${e.state === 'draft' && html`<div class="actions"><button data-go="${e.problems.length ? 'Problems' : 'Edit/new'}">${e.problems.length ? 'Manage problems' : 'Add problem'}</button>
+      <button data-go="People">Set up teams</button></div>`}
+    <p id="setup-status" hidden>Save your changes to update launch checks.</p>
+  </div>`
+}
+
 export function setup({ e, me }: View) {
   const locked = e.state !== 'draft'
+  const c = e.config
   const config = html`<form class="pad" data-form="settings"><fieldset ${locked && 'disabled'}>
-    <label>Competition name<input name="name" value="${e.name}" required></label>
-    ${Object.entries(sections).map(([section, labels]) => html`<div class="form-section"><h3>${section}</h3>
-      ${section === 'Schedule' && html`<p>Local time · Registration closes and the contest starts automatically at the saved times.</p>`}
-      <div class="fields">${Object.entries(labels).map(([key, label]) => setting(key, label, e.config[key as keyof Settings]))}</div></div>`)}
-    <div class="form-section"><h3>Languages</h3><div class="actions" id="language-options">${languageOptions(me, e.config.languages)}</div>
-    ${me.worker_mode && !locked && html`<p>Start the organizer worker, then select Check under Provider to refresh available languages.</p>`}</div>
-    ${me.reviewed_java && html`<p>Java 17 uses CheerpJ. Review each Java submission under Submissions before it can run.</p>`}
-    <button class="primary">${locked ? 'Settings locked' : 'Save settings'}</button>
+    <div class="fields"><label>Competition name<input name="name" value="${e.name}" required></label>
+    <label>Duration (minutes)<input name="duration" type="number" min="1" max="1440" value="${c.duration}" required></label></div>
+    ${setting('rules', 'Competition rules', c.rules)}
+    <div><h3>Languages</h3><div class="actions" id="language-options">${languageOptions(me, c.languages)}</div>
+    ${me.worker_mode && !locked && html`<p>Use Check under Judge to find more languages.</p>`}</div>
+    ${me.reviewed_java && html`<p>Review Java submissions before they run under Submissions.</p>`}
+    <div class="form-section">${check('scheduled', 'Schedule an automatic start', scheduled(c))}
+      <p id="manual-help" ${scheduled(c) && 'hidden'}>Start now with existing teams, or open registration and start when everyone is ready.</p>
+      <div id="schedule" ${!scheduled(c) && 'hidden'}>
+        <p>Local time. Open registration after saving to activate this schedule.</p>
+        <div class="fields">${setting('opens', 'Registration opens', c.opens)}${setting('closes', 'Registration closes', c.closes)}
+        ${setting('start', 'Contest starts', c.start)}${setting('practice', 'Practice (optional)', c.practice)}
+        ${setting('freeze', 'Freeze (optional)', c.freeze)}</div>
+      </div></div>
+    ${Object.entries(sections).map(([section, labels]) => html`<details class="form-section"><summary>${section}</summary>
+      <div class="fields">${Object.entries(labels).map(([key, label]) => setting(key, label, c[key as keyof Settings]))}</div></details>`)}
+    <div class="actions save-row"><button class="primary">${locked ? 'Settings locked' : 'Save settings'}</button>
+      <span id="save-state" role="status">${locked ? 'Registration has opened.' : ''}</span></div>
   </fieldset></form>`
-  const checklist = html`<div class="pad stack">${Object.entries(e.checklist).map(([label, ok]) => html`
-    <span class="actions ${ok ? 'success' : ''}">${icon(ok ? 'circle-check' : 'circle')}${label}</span>`)}
-    </div>`
   return html`<div class="overview"><div>${panel('Competition settings', config)}
     ${panel('Divisions', html`<div class="pad">${e.divisions.map(d => divisionForm(locked, d))}${!locked && divisionForm(false)}</div>`)}</div>
-    <div>${panel('Launch checklist', checklist)}${panel('Provider', html`<div class="pad">${connectivity()}</div>`)}</div></div>`
+    <div>${panel('Launch checklist', launch(e))}${panel('Provider', html`<div class="pad">${connectivity()}</div>`)}</div></div>`
 }
 
 export function people(e: EventData) {
@@ -107,13 +150,18 @@ export function problemForm({ e, problem: p, me }: View) {
     <button type="button" data-action="add-case" data-id="examples">Add example</button>
     <h3 class="form-section">Private tests</h3><label>Replace with JSON file<input type="file" id="import" accept=".json"></label>
     <div id="tests">${p ? p.tests.map(testRow) : testRow()}</div><button type="button" data-action="add-case" data-id="tests">Add case</button>
-    <h3 class="form-section">Reference solution (optional)</h3>
+    <details class="form-section"><summary>Reference solution (optional)</summary>
     <p>Judging uses the private test inputs and expected outputs. Add a reference solution only if you want to check the tests against it.</p>
     <select name="reference_language" aria-label="Reference language">${Object.entries(me.languages)
       .filter(([id]) => !me.worker_mode || e.config.languages.includes(id) || id === p?.reference_language)
       .map(([id, l]) => option(id, l.name, p?.reference_language === id))}</select>
-    <textarea name="reference_source" aria-label="Reference source" rows="6">${p?.reference_source}</textarea>
-    <div class="actions">${check('published', 'Published for release', p?.published)}${check('practice', 'Practice only', p?.practice)}
+    <textarea name="reference_source" aria-label="Reference source" rows="6">${p?.reference_source}</textarea></details>
+    <label>Availability<select name="release">
+      ${option('draft', 'Draft · hidden from teams', !p?.published && !p?.practice)}
+      ${option('main', 'Publish for the main round', !!p?.published && !p.practice)}
+      ${option('practice', 'Publish for practice only', !!p?.published && !!p.practice)}
+      ${p?.practice && !p.published && option('practice-draft', 'Practice draft · hidden from teams', true)}
+    </select></label><div class="actions">
     <button class="primary">Save problem</button>
     ${p && html`<button type="submit" value="copy">Duplicate</button>
       ${p.reference_source?.trim() && html`<button type="button" data-action="validate" data-id="${p.id}">Validate saved tests</button>`}
@@ -127,11 +175,13 @@ function cases(name: string) {
 }
 
 export function problemData(data: FormData) {
+  const release = data.get('release')
+  data.delete('release')
   data.delete('stdin')
   data.delete('expected')
   return {
     ...Object.fromEntries(data), examples: cases('examples'), tests: cases('tests'), divisions: data.getAll('divisions'),
     points: Number(data.get('points')), memory: Number(data.get('memory')) || null, seconds: Number(data.get('seconds')) || null,
-    published: data.has('published'), practice: data.has('practice')
+    published: release === 'main' || release === 'practice', practice: release === 'practice' || release === 'practice-draft'
   }
 }

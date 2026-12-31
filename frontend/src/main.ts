@@ -32,7 +32,7 @@ function notify(value: unknown) {
 
 function tick() {
   const e = view?.e
-  el('.timer').hidden = !e || e.state === 'draft'
+  el('.timer').hidden = !e || e.state === 'draft' || (!e.started && !e.config.start)
   if (!e) return
   const live = e.state === 'live'
   const deadline = live ? e.ends : e.ends ? 0 : e.config.start
@@ -135,8 +135,14 @@ async function choose(id: string) {
   await refresh(true)
 }
 
+function canLeave() {
+  if (busy) return false
+  return !dirty || !(view?.page === 'Setup' || view?.page.startsWith('Edit/')) ||
+    confirm('Discard unsaved changes?')
+}
+
 async function go(page: string) {
-  if (!view) return
+  if (!view || !canLeave()) return
   const w = view
   const pid = page.split('/')[1]
   const problem = page.startsWith('Edit/') && pid !== 'new' ? await api<Problem>(token, root + '/problems/' + pid + '/tests') : undefined
@@ -166,22 +172,75 @@ async function openSession() {
   else put('#page', empty(me.admin ? 'Create your first competition from the sidebar.' : 'No competitions yet. Reload when registration opens.'))
 }
 
+type SetupSnapshot = Pick<EventData, 'name' | 'config' | 'problems' | 'divisions' | 'checklist'>
+  & Partial<Pick<EventData, 'board' | 'history' | 'pending'>>
+
+function applySetup(page: HTMLElement, path: string, snapshot: SetupSnapshot) {
+  if (!view) return
+  const e = { ...view.e, ...snapshot }
+  view = { ...view, e, division: e.divisions.some(d => d.id === view?.division) ? view.division : e.divisions[0].id }
+  picker.selectedOptions[0].textContent = e.name
+  // Keep edits in other independent settings and division forms.
+  const unsaved = Array.from(page.querySelectorAll<HTMLFormElement>('form[data-dirty]')).filter(form => {
+    const formPath = form.dataset.form === 'settings' ? '' : '/divisions' + (form.dataset.id ? '/' + form.dataset.id : '')
+    return formPath !== path
+  })
+  const expanded = Array.from(page.querySelectorAll('details'), d => d.open)
+  draw()
+  page.querySelectorAll('details').forEach((d, i) => { d.open = !!expanded[i] })
+  const saved = document.getElementById('save-state')
+  if (saved) saved.textContent = 'Saved'
+  for (const form of unsaved) {
+    const match = Array.from(page.querySelectorAll('form')).find(node =>
+      node.dataset.form === form.dataset.form && node.dataset.id === form.dataset.id)
+    if (match) {
+      match.replaceWith(form)
+      dirty = true
+      el('#setup-status').hidden = false
+      if (form.dataset.form === 'settings') el('#save-state').textContent = 'Unsaved changes'
+    }
+  }
+}
+
 async function run(path: string, body?: unknown, method = 'POST', destination?: string) {
   if (busy) return
   busy = true
+  ++serial
+  const page = el('#page')
+  page.inert = true
+  page.setAttribute('aria-busy', 'true')
+  picker.disabled = true
+  const status = document.getElementById('save-state')
+  if (status && !path) status.textContent = 'Saving…'
+  else notify(path === '/submissions' ? 'Submitting…' : 'Saving…')
   const origin = root
   try {
-    await api(token, root + path, method, body)
+    const result = await api<SetupSnapshot | { setup?: SetupSnapshot } | null>(token, root + path, method, body)
     if (origin !== root) return
     dialog.close()
     if (view && destination) view = { ...view, page: destination, problem: undefined, offset: 0 }
-    await refresh(true)
+    const snapshot = result && 'checklist' in result ? result : result?.setup
+    if (view && snapshot) {
+      applySetup(page, path, snapshot)
+    } else {
+      await refresh(true)
+    }
+    page.inert = false
+    if (snapshot && !path) page.querySelector<HTMLButtonElement>('.save-row button')?.focus({ preventScroll: true })
     if (destination && origin === root) {
       el('#workspace-content').focus({ preventScroll: true })
       window.scrollTo(0, 0)
     }
     notify(path === '/submissions' ? 'Submission queued' : 'Saved')
-  } finally { busy = false }
+  } catch (error) {
+    if (status && !path) status.textContent = 'Save failed. Check the message and retry.'
+    throw error
+  } finally {
+    page.inert = false
+    page.removeAttribute('aria-busy')
+    picker.disabled = false
+    busy = false
+  }
 }
 
 async function submitForm(form: HTMLFormElement, copy: boolean) {
@@ -232,6 +291,7 @@ async function click(action: string, id: string) {
     case 'close': dialog.close(); return
     case 'check': return check(true)
     case 'create': {
+      if (!canLeave()) return
       const name = prompt('Competition name', title)
       if (!name) return
       const added = await api<{ id: string }>(token, '/competitions', 'POST', { name })
@@ -244,6 +304,15 @@ async function click(action: string, id: string) {
   const { e } = view
   switch (action) {
     case 'transition': {
+      if (dirty && view.page === 'Setup') return notify('Save your changes before launching.')
+      if (id === 'start') {
+        const eligible = e.teams.filter(t => t.approved && t.size >= e.config.minimum).length
+        if (confirm('Start ' + e.name + ' now for ' + e.config.duration + ' minutes? Registration will close and setup will lock. ' +
+          (eligible ? eligible + ' eligible teams.' : 'No eligible teams yet. Teams cannot join after launch.'))) {
+          return run('/actions', { action: id }, 'POST', 'Overview')
+        }
+        return
+      }
       const minutes = id === 'extend' ? Number(prompt('Additional minutes', '15')) : undefined
       if (id === 'extend' && !minutes) return
       if (confirm(actions[id] + (minutes ? ' by ' + minutes + ' minutes' : '') + ' for this competition?')) return run('/actions', { action: id, minutes })
@@ -312,7 +381,15 @@ async function click(action: string, id: string) {
 }
 
 async function change(target: HTMLInputElement | HTMLSelectElement) {
-  if (target === picker) return choose(target.value)
+  if (target === picker) {
+    if (canLeave()) return choose(target.value)
+    if (view) picker.value = view.e.id
+    return
+  }
+  if (target.name === 'scheduled' && target instanceof HTMLInputElement) {
+    el('#schedule').hidden = !target.checked
+    el('#manual-help').hidden = target.checked
+  }
   if (!view) return
   if (target.id === 'division') { view.division = target.value; draw() }
   if (target.id === 'import' && target instanceof HTMLInputElement) {
@@ -336,7 +413,16 @@ document.addEventListener('click', ev => {
     if (confirm('Remove case?')) button.closest('.case')?.remove()
   } else if (action) void click(action, id || '').catch(notify)
 })
-el('#page').addEventListener('input', ev => { if ((ev.target as Element).closest('form')) dirty = true })
+el('#page').addEventListener('input', ev => {
+  const form = (ev.target as Element).closest('form')
+  if (!form) return
+  dirty = true
+  if (view?.page === 'Setup') {
+    form.dataset.dirty = 'true'
+    el('#setup-status').hidden = false
+    if (form.dataset.form === 'settings') el('#save-state').textContent = 'Unsaved changes'
+  }
+})
 el('#page').addEventListener('submit', ev => {
   ev.preventDefault()
   void submitForm(ev.target as HTMLFormElement, (ev.submitter as HTMLButtonElement)?.value === 'copy').catch(notify)
@@ -372,6 +458,7 @@ icons()
 setInterval(() => { if (view && !document.hidden) tick() }, 1000)
 setInterval(() => {
   if (!root || document.hidden || busy || polling || openingSession) return
+  if (view?.page.startsWith('Edit/') || (view?.page === 'Setup' && view.e.state === 'draft')) return
   polling = true
   void refresh().catch(err => { el('#error').textContent = String(err) }).finally(() => { polling = false })
 }, 1000 * (demo ? 4 : 12))

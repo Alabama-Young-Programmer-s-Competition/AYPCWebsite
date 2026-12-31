@@ -38,6 +38,13 @@ class Database:
     def execute(self, sql, args=()):
         return self.conn.execute(sql if self.sqlite else sql.replace("?", "%s"), args)
 
+    def batch(self, sql, rows):
+        cursor = self.conn.cursor()
+        try:
+            cursor.executemany(sql if self.sqlite else sql.replace("?", "%s"), rows)
+        finally:
+            cursor.close()
+
     def rows(self, sql, *args):
         return [dict(r) for r in self.execute(sql, args).fetchall()]
 

@@ -43,11 +43,16 @@ class Event:
         self.db.execute(f"update competitions set {fields} where id=?", (*values.values(), self.id))
         self.row.update(values)
 
+    @property
+    def manual(self):
+        c = self.cfg
+        return not any((c.opens, c.closes, c.start, c.practice, c.freeze))
+
     def sync(self):
         c = self.cfg
-        if self.state == "registration" and self.time >= c.closes:
+        if self.state == "registration" and not self.manual and self.time >= c.closes:
             self.update(state="ready")
-        if self.state == "ready" and self.time >= c.start:
+        if self.state == "ready" and not self.manual and self.time >= c.start:
             self.update(state="live", started=c.start, ends=c.start + c.duration*60000)
         if self.state == "live":
             if c.freeze and self.time >= c.freeze and self.row["frozen"] is None:
@@ -67,9 +72,12 @@ class Event:
             require(self.admin)
         result = []
         fields = "id,body,position" + (",reference_source,reference_language" if private else "")
-        for row in self.db.rows(f"select {fields} from problems where competition_id=? order by position,id", self.id):
-            if pid and row["id"] != pid:
-                continue
+        query = f"select {fields} from problems where competition_id=?"
+        args = [self.id]
+        if pid:
+            query += " and id=?"
+            args.append(pid)
+        for row in self.db.rows(query + " order by position,id", *args):
             p = dict(json.loads(row["body"]), id=row["id"], position=row["position"])
             if private:
                 p.update(reference_source=row["reference_source"], reference_language=row["reference_language"],
@@ -88,29 +96,36 @@ class Event:
             return self.state in ("registration", "ready") and 0 < self.cfg.practice <= self.time < self.cfg.start
         return self.state in ("live", "finished", "published", "archived")
 
-    def visible(self):
+    def visible(self, problems=None):
+        if problems is None:
+            problems = self.problems()
         if self.staff:
-            return self.problems()
+            return problems
         if not self.eligible():
             return []
-        return [p for p in self.problems() if self.released(p) and self.team["division_id"] in p["divisions"]]
+        return [p for p in problems if self.released(p) and self.team["division_id"] in p["divisions"]]
 
-    def board(self):
+    def board(self, teams=None, problems=None):
         results = self.db.rows("""select id,team_id,problem_id,submitted,verdict,passed,total
                                  from submissions where competition_id=? and team_id is not null""", self.id)
-        return rank(self.teams(), self.problems(), results, self.cfg)
+        return rank(self.teams() if teams is None else teams,
+                    self.problems() if problems is None else problems, results, self.cfg)
 
-    def checklist(self):
+    def checklist(self, problems=None, divisions=None):
         c = self.cfg
-        problems = [p for p in self.problems() if p["published"]]
+        if divisions is None:
+            divisions = self.divisions()
+        if problems is None:
+            problems = self.problems()
+        problems = [p for p in problems if p["published"]]
         return {
-            "Registration and start times": c.opens < c.closes <= c.start and c.opens > 0,
+            "Registration and start times": self.manual or 0 < c.opens < c.closes <= c.start,
             "Practice window": not c.practice or c.opens <= c.practice < c.start,
             "Freeze within contest": not c.freeze or c.start <= c.freeze < c.start + c.duration*60000,
             "Team size limits": c.minimum <= c.maximum,
             "Rules": bool(c.rules.strip()),
-            "Published problems in every division": all(
-                any(d["id"] in p["divisions"] and not p["practice"] for p in problems) for d in self.divisions()),
+            "Published problems in every division": bool(divisions) and all(
+                any(d["id"] in p["divisions"] and not p["practice"] for p in problems) for d in divisions),
             "Practice problems": not c.practice or any(p["practice"] for p in problems),
             "Unique languages": len(set(c.languages)) == len(c.languages)
         }
@@ -118,14 +133,16 @@ class Event:
     def action(self, data):
         a = data.action
         require(self.admin)
-        allowed = {"register": ["draft"], "ready": ["registration"], "start": ["ready"],
+        allowed = {"register": ["draft"], "ready": ["registration"],
+                   "start": ["draft", "registration", "ready"] if self.manual else ["ready"],
                    "end": ["live"], "extend": ["live"], "freeze": ["live", "finished"],
                    "unfreeze": ["live", "finished"], "publish": ["finished"], "archive": ["published"]}
         require(self.state in allowed[a], "Invalid competition transition", 409)
         if a in ("register", "ready", "start"):
-            require(all(self.checklist().values()), "Complete setup checklist first", 422)
+            missing = [label for label, ok in self.checklist().items() if not ok]
+            require(not missing, "Complete setup first: " + ", ".join(missing), 422)
         if a == "register":
-            require(self.time < self.cfg.closes, "Registration has already closed", 409)
+            require(self.manual or self.time < self.cfg.closes, "Registration has already closed", 409)
             self.update(state="registration")
         elif a == "ready":
             self.update(state="ready")
@@ -156,7 +173,7 @@ class Event:
     def register(self, data):
         c = self.cfg
         require(self.state in ("registration", "draft") if self.admin else
-                not self.staff and c.self_register and self.state == "registration" and c.opens <= self.time < c.closes,
+                not self.staff and c.self_register and self.state == "registration" and (self.manual or c.opens <= self.time < c.closes),
                 "Registration is unavailable")
         require(self.admin or not self.team, "Already on a team", 409)
         if hasattr(data, "invite"):

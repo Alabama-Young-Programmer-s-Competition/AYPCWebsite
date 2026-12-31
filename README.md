@@ -25,8 +25,8 @@ Open [localhost:5173](http://localhost:5173) for the public event site and choos
 
 1. Select **student** and open Ferry Tickets. Submit a Python draft containing `# MOCK_ACCEPT`. The mock does no execution. Any other ordinary text fails. Inspect the verdict and standings.
 2. Open a second browser session as **admin**. Use Overview to freeze, extend, end or publish. Inspect a verdict in Submissions and download the CSV from Leaderboard. The demo starts live and lasts two hours.
-3. To rehearse setup, create a new event. Set rules, registration dates and a future start. Add at least one published non-practice problem with tests for every division. Leave the reference solution blank if you already know the expected outputs. Open registration from Overview. Reload the student session to refresh the event list. Register a team, then join from **partner** using the invite code. Approve as needed under People.
-4. Close registration and start immediately, or let the configured schedule apply. Assign judges under People. Results become immutable on publication.
+3. To rehearse setup, create a new event. Enter rules, choose languages and save. Leave automatic scheduling off to start manually. Add at least one published non-practice problem with tests for every division. Leave the reference solution blank if you already know the expected outputs. Choose **Publish for the main round** under Availability and save the problem. Select **Review setup**, then **Open registration**. Reload the student session to refresh the event list. Register a team, then join from **partner** using the invite code. Approve as needed under People.
+4. Choose **Start now** from Setup or Overview. This closes registration. With teams assigned in People you can skip registration entirely. For timed events, enable automatic scheduling in the draft, enter local times, save and open registration to activate it. Assign judges under People. Results become immutable on publication.
 
 ## Checks
 

@@ -87,6 +87,10 @@ def configure(data: Competition, e=Depends(event)):
     e.update(name=data.name)
     e.db.execute("update competition_settings set config=? where competition_id=?", (c.model_dump_json(), e.id))
     e.audit("configure")
+    e.cfg = c
+    snapshot = management.setup_snapshot(e)
+    snapshot["board"] = e.board(teams, snapshot["problems"])
+    return snapshot
 
 
 @admin.post("/actions")
@@ -113,6 +117,7 @@ def add_division(data: Division, e=Depends(event)):
     management.draft(e)
     e.db.insert("divisions", id=uid(), competition_id=e.id, name=data.name, eligibility=data.eligibility, restricted=int(data.restricted))
     e.audit("add division", data.name)
+    return management.setup_snapshot(e)
 
 
 @admin.put("/divisions/{did}")
@@ -121,6 +126,7 @@ def division(did: str, data: Division, e=Depends(event)):
     e.db.execute("update divisions set name=?,eligibility=?,restricted=? where id=? and competition_id=?",
                  (data.name, data.eligibility, int(data.restricted), did, e.id))
     e.audit("edit division", did)
+    return management.setup_snapshot(e)
 
 
 @admin.delete("/divisions/{did}")
@@ -130,6 +136,7 @@ def remove_division(did: str, e=Depends(event)):
             "Keep one division and remove assignments first", 409)
     e.db.execute("delete from divisions where id=? and competition_id=?", (did, e.id))
     e.audit("remove division", did)
+    return management.setup_snapshot(e)
 
 
 @admin.put("/users/{role}")

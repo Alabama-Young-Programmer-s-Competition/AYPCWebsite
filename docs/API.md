@@ -41,3 +41,10 @@ curl -H 'Authorization: Bearer student' -H 'Content-Type: application/json' \
 ```
 
 Keep the same request ID across retries of a submission. Generate a new one for new work. Submission creation returns 202 with its ID. Read history or open a verdict for details.
+
+
+## Manual launch and draft saves
+
+With all five timestamps (opens, closes, start, practice, freeze) zero, the competition uses manual timing. Admins can POST `{"action":"start"}` to /actions from draft, registration or ready. This locks setup and registration and starts the full duration on the server clock. Registration stays open until an admin closes it or starts the event. Any nonzero timestamp selects scheduled mode, with the existing registration and start checks. Switching to manual clears all dates. Both modes require rules, valid settings, published main problems covering each division and a working judge for the selected languages.
+
+Settings PUT and division writes return the saved name, config, divisions, public problem fields and launch checklist. Settings saves include updated standings. Problem POST and PUT return the problem ID and the same draft fields under `setup`. Edits also refresh reference history and the pending count. These admin-only responses let the portal update without fetching another dashboard. Private cases and reference source remain on the separate test endpoint.

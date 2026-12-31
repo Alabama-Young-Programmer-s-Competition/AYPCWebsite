@@ -59,12 +59,17 @@ def private_tests(pid: str, e=Depends(event)):
 
 @contest.post("/problems", tags=["Problems"])
 def add(data: Problem, e=Depends(event)):
-    return management.save_problem(e, data)
+    saved = management.save_problem(e, data)
+    return {**saved, "setup": management.setup_snapshot(e)}
 
 
 @contest.put("/problems/{pid}", tags=["Problems"])
 def edit(pid: str, data: Problem, e=Depends(event)):
-    return management.save_problem(e, data, pid)
+    saved = management.save_problem(e, data, pid)
+    snapshot = management.setup_snapshot(e)
+    # Editing invalidates previous reference runs.
+    snapshot.update(history=management.history(e), pending=e.pending())
+    return {**saved, "setup": snapshot}
 
 
 @contest.delete("/problems/{pid}", tags=["Problems"])

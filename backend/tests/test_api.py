@@ -320,3 +320,54 @@ def test_reviewed_java_site_queue(client, monkeypatch):
     assert client.post(root + "/actions", headers=admin, json={"action": "publish"}).is_success
     with transaction() as db:
         assert db.need("select count(*) n from audit_logs where action in ('java_approve','java_reject')")["n"] == 2
+
+
+@pytest.mark.parametrize("registration", ["skip", "open", "close"])
+def test_manual_launch(client, registration):
+    admin = {"Authorization": "Bearer admin"}
+    base = "/api/v1/competitions"
+    created = client.post(base, headers=admin, json={"name": "Manual event"}).json()
+    path = base + "/" + created["id"]
+
+    def action(name, headers=admin):
+        return client.post(path + "/actions", headers=headers, json={"action": name})
+
+    config = {"rules": "Team event", "duration": 45}
+    settings = client.put(path, headers=admin, json={"name": "Manual", "config": config}).json()
+    assert settings["checklist"]["Registration and start times"]
+    assert not settings["checklist"]["Published problems in every division"]
+    assert action("start").status_code == 422
+    divisions = [d["id"] for d in settings["divisions"]]
+    problem = dict(title="Echo", code="A", description="Repeat input", divisions=divisions,
+                   published=True, practice=True, reference_source="private source",
+                   tests=[dict(stdin="private input", expected="private answer")])
+    saved = client.post(path + "/problems", headers=admin, json=problem).json()
+    assert not all(saved["setup"]["checklist"].values())
+    problem["practice"] = False
+    response = client.put(path + "/problems/" + saved["id"], headers=admin, json=problem)
+    assert "private" not in response.text
+    assert all(response.json()["setup"]["checklist"].values())
+    team = dict(name="First", school="Test", division_id=divisions[0])
+    if registration != "skip":
+        assert action("register").is_success
+        assert client.post(path + "/teams", headers=student, json=team).is_success
+        assert client.get(path, headers=student).json()["problems"] == []
+        if registration == "close":
+            assert action("ready").is_success
+            assert client.get(path, headers=admin).json()["state"] == "ready"
+    assert action("start", student).status_code == 403
+    assert action("start").is_success
+    live = client.get(path, headers=admin).json()
+    assert live["state"] == "live"
+    assert live["ends"] - live["started"] == 45 * 60000
+    assert action("start").status_code == 409
+    assert client.post(path + "/teams", headers=student, json=team).status_code == 403
+
+
+def test_partial_schedule_is_not_manual(client):
+    admin = {"Authorization": "Bearer admin"}
+    base = "/api/v1/competitions"
+    path = base + "/" + client.post(base, headers=admin, json={"name": "Scheduled"}).json()["id"]
+    response = client.put(path, headers=admin, json={"name": "Scheduled", "config": {"opens": 100}})
+    assert not response.json()["checklist"]["Registration and start times"]
+    assert client.post(path + "/actions", headers=admin, json={"action": "start"}).status_code == 409

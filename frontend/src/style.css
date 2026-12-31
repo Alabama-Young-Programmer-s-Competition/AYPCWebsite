@@ -355,3 +355,8 @@ dialog::backdrop, .shade { background: #070b14a6; }
 #workspace-content:focus { outline: none; }
 #workspace-content:focus-visible .heading h1 { text-decoration: underline; text-decoration-color: var(--focus); text-underline-offset: 6px; }
 .statement table { white-space: normal; }
+
+.form-section summary { cursor: pointer; font-weight: 600; }
+.form-section[open] summary, #schedule p { margin-block: 8px 14px; }
+.save-row { position: sticky; bottom: 0; background: var(--paper); padding-block: 12px; border-top: 1px solid var(--line); }
+#save-state, #setup-status { color: var(--muted); }

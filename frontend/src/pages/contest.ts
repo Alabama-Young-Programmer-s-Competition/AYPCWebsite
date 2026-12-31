@@ -1,4 +1,4 @@
-import type { EventData, View } from '../types'
+import type { EventData, View, Settings } from '../types'
 import { html, table, badge, icon, empty, panel, check, option } from '../components/ui'
 import { clock, duration } from '../services/utils'
 
@@ -7,13 +7,28 @@ export const actions: Record<string, string> = {
   freeze: 'Freeze leaderboard', unfreeze: 'Unfreeze leaderboard', publish: 'Publish results', archive: 'Archive'
 }
 
-function controls(e: EventData) {
-  const steps: Record<string, string[]> = { draft: ['register'], registration: ['ready'], ready: ['start'], live: ['extend', 'end'], finished: ['publish'], published: ['archive'] }
+export function scheduled(c: Settings) {
+  return !!(c.opens || c.closes || c.start || c.practice || c.freeze)
+}
+
+export function controlsFor(e: EventData) {
+  if (e.role !== 'admin') return html``
+  const manual = !scheduled(e.config)
+  const steps: Record<string, string[]> = {
+    draft: manual ? ['start', 'register'] : ['register'],
+    registration: manual ? ['start', 'ready'] : ['ready'],
+    ready: ['start'], live: ['extend', 'end'], finished: ['publish'], published: ['archive']
+  }
   const available = steps[e.state] || []
   if (['live', 'finished'].includes(e.state)) available.push(e.frozen ? 'unfreeze' : 'freeze')
+  return html`<div class="actions">${available.map((a, i) => html`
+    <button class="${a === 'end' ? 'danger' : i === 0 ? 'primary' : ''}" data-action="transition" data-id="${a}">${actions[a]}</button>`)}</div>`
+}
+
+function controls(e: EventData) {
+  const incomplete = e.role === 'admin' && e.state === 'draft' && Object.values(e.checklist).includes(false)
   return panel('Contest controls', html`<div class="pad stack">
-    ${e.role === 'admin' && available.length > 0 && html`<div class="actions">${available.map((a, i) => html`
-      <button class="${a === 'end' ? 'danger' : i === 0 ? 'primary' : ''}" data-action="transition" data-id="${a}">${actions[a]}</button>`)}</div>`}
+    ${incomplete ? html`<button class="primary" data-go="Setup">Finish setup</button>` : controlsFor(e)}
     ${connectivity()}
     <div class="actions">${e.stats.map(s => html`<span>${badge(s.verdict)} ${s.n}</span>`)}</div>
   </div>`)
@@ -62,7 +77,7 @@ export function problems(e: EventData, embedded = true) {
         <button data-action="down" data-id="${i}" aria-label="Move problem ${p.code} down" ${i === e.problems.length - 1 && 'disabled'}>${icon('chevron-down')}</button></td>`}</tr>`
   })
   return panel(embedded ? 'Problems' : '', table(['Problem', 'Difficulty', 'Points', player ? 'Tries' : 'Round', 'Status', ...(edit ? ['Order'] : [])], rows, 'No problems available yet', ['Points', 'Tries']),
-    edit ? html`<button class="primary" data-go="Edit/new">Add problem</button>` : undefined)
+    edit ? html`<div class="actions"><button data-go="Setup">Review setup</button><button class="primary" data-go="Edit/new">Add problem</button></div>` : undefined)
 }
 
 export function history(w: View, compact = false) {
@@ -117,7 +132,7 @@ export function teams(e: EventData) {
   if (t) return panel(t.name, html`<div class="pad">${e.divisions.find(d => d.id === t.division_id)?.name} · ${t.school}
     <p>Team invite code <code>${t.invite}</code></p><p>Team size · ${e.config.minimum}–${e.config.maximum} required</p></div>`, badge(t.approved ? 'Approved' : 'Pending'))
   const allowed = admin || (e.config.self_register && e.state === 'registration' && e.now >= e.config.opens)
-  return panel('Register a team', !allowed ? html`<div class="pad">Self-registration unavailable. ${e.config.self_register ? new Date(e.config.opens).toLocaleString() + ' – ' + new Date(e.config.closes).toLocaleString() : 'Contact the organizers.'}</div>` :
+  return panel('Register a team', !allowed ? html`<div class="pad">Self-registration unavailable. ${e.config.self_register && scheduled(e.config) ? new Date(e.config.opens).toLocaleString() + ' – ' + new Date(e.config.closes).toLocaleString() : 'Contact the organizers.'}</div>` :
     html`<div class="pad"><form data-form="team"><div class="fields">
       <label>Team name<input name="name" required></label><label>School<input name="school" ${e.config.require_school && 'required'}></label>
       <label>Division<select name="division_id">${e.divisions.map(d => option(d.id, d.name + ' · ' + d.eligibility))}</select></label></div>

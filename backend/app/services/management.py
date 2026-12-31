@@ -6,6 +6,14 @@ def draft(event):
     require(event.admin and event.state == "draft", "Setup is locked after registration opens")
 
 
+def setup_snapshot(event):
+    draft(event)
+    problems = event.problems()
+    divisions = event.divisions()
+    return {"name": event.row["name"], "config": event.cfg.model_dump(), "problems": problems,
+            "divisions": divisions, "checklist": event.checklist(problems, divisions)}
+
+
 def save_problem(event, data, pid=None):
     draft(event)
     db = event.db
@@ -20,10 +28,10 @@ def save_problem(event, data, pid=None):
         pos = db.need("select coalesce(max(position),0)+1 as n from problems where competition_id=?", event.id)["n"]
         db.insert("problems", id=pid, competition_id=event.id, code=data.code, position=pos, body=payload,
                   reference_source=data.reference_source, reference_language=data.reference_language)
-    for division in set(data.divisions):
-        db.insert("problem_divisions", problem_id=pid, division_id=division)
-    for i, case in enumerate(data.tests):
-        db.insert("test_cases", id=uid(), problem_id=pid, position=i, **case.model_dump())
+    db.batch("insert into problem_divisions (problem_id,division_id) values (?,?)",
+             [(pid, division) for division in set(data.divisions)])
+    db.batch("insert into test_cases (id,problem_id,position,stdin,expected) values (?,?,?,?,?)",
+             [(uid(), pid, i, case.stdin, case.expected) for i, case in enumerate(data.tests)])
     event.audit("save problem", pid)
     return {"id": pid}
 
@@ -57,8 +65,11 @@ def history(e, offset=0, size=30):
 
 def dashboard(e):
     db = e.db
-    problems = e.visible()
-    actual = e.board()
+    all_problems = e.problems()
+    teams = e.teams()
+    divisions = e.divisions()
+    problems = e.visible(all_problems)
+    actual = e.board(teams, all_problems)
     frozen = e.row["frozen"]
     board = json.loads(frozen) if frozen and not e.staff else actual
     team_id = e.team and e.team["id"]
@@ -69,7 +80,7 @@ def dashboard(e):
                      (q["team_id"] == team_id or (q["shared"] and (not q["problem_id"] or q["problem_id"] in allowed)))]
     data = {**e.row, "frozen": bool(frozen), "config": e.cfg.model_dump(), "now": e.time,
             "role": "admin" if e.admin else "judge" if e.staff else "competitor",
-            "team": e.team, "eligible": bool(e.eligible()), "divisions": e.divisions(),
+            "team": e.team, "eligible": bool(e.eligible()), "divisions": divisions,
             "problems": problems, "board": board, "questions": questions,
             "mine": next((r for r in actual if r["id"] == team_id), None),
             "history": history(e), "notices": db.rows("select id,message,sent from announcements where competition_id=? order by sent desc", e.id)}
@@ -79,14 +90,14 @@ def dashboard(e):
         data["attempts"] = {s["problem_id"]: s for s in db.rows("""select problem_id,count(*) as n,
           max(case when verdict='Accepted' then 1 else 0 end) as solved from submissions where team_id=? group by problem_id""", team_id)}
     if e.staff:
-        data.update(pending=e.pending(), teams=e.teams(), stats=db.rows("""select verdict,count(*) as n from submissions
+        data.update(pending=e.pending(), teams=teams, stats=db.rows("""select verdict,count(*) as n from submissions
           where competition_id=? and team_id is not null group by verdict""", e.id),
           active=db.need("select count(distinct team_id) as n from submissions where competition_id=?", e.id)["n"])
     if e.staff and not e.admin:
         for team in data["teams"]:
             team.pop("invite", None)
     if e.admin:
-        data.update(checklist=e.checklist(), users=db.rows("""select p.id,p.email,p.disabled,p.admin,m.team_id,
+        data.update(checklist=e.checklist(all_problems, divisions), users=db.rows("""select p.id,p.email,p.disabled,p.admin,m.team_id,
             s.user_id as judge from profiles p left join team_members m on p.id=m.user_id and m.competition_id=?
             left join competition_staff s on p.id=s.user_id and s.competition_id=? where p.organization_id=? order by email""",
             e.id, e.id, e.user["organization_id"]))
