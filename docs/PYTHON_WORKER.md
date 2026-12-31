@@ -30,7 +30,7 @@ The sysroot needs include/, include/c++/v1/ and lib/wasm32-wasi/ with crt1.o, li
 judge_worker/.venv/bin/python -m judge_worker.worker --check --llvm judge_worker/.llvm
 ```
 
-This checks the language standard macros, input, output, C++ sorting, rejection of invalid code and a C isolation probe. Both languages must pass for this invocation to start. Omit `--llvm` to run Python alone.
+This checks the language standard macros, input, output, C++ sorting through bits/stdc++.h, rejection of invalid code and a C isolation probe. If the toolchain lacks the GNU umbrella header, the worker supplies a header for common C++17 library facilities. It does not implement GNU extensions or missing libc++ and compiler-runtime symbols. Both languages must pass for this invocation to start. Omit `--llvm` to run Python alone.
 
 ### Java 17 (experimental)
 
@@ -169,7 +169,7 @@ Omit `--llvm judge_worker/.llvm` from both commands for Python alone. The existi
 
 In the admin portal, open **Setup → Provider → Check**. Confirm the connected languages, select the ones you want under Languages and save. The list refreshes without clearing other draft edits. Only a running worker advertises support. Start with a controlled staging event and synthetic fixtures before inviting participants. The worker may claim jobs from any event on the connected backend.
 
-Stop the worker with Ctrl+C. During an outage jobs remain in the database. An interrupted job becomes available again after its lease expires. Use a trusted Mac account and keep the worker secret private. Wasmtime limits guest memory, execution time and output. Python receives read access only to its standard library. The C/C++ compiler receives read-only toolchain files and a temporary writable work directory with a monitored size cap. The resulting program runs in a new store with no mounted files. Wasmtime and compiler modules are security dependencies. Use a separate, minimally privileged Mac account for real contests. The worker compiles C/C++ once for every test case, which is safe for the MVP but adds judging time. WASI Python and C/C++ do not provide every feature of desktop runtimes.
+Stop the worker with Ctrl+C. During an outage jobs remain in the database. An interrupted job becomes available again after its lease expires. Use a trusted Mac account and keep the worker secret private. Wasmtime limits guest memory, execution time and output. Python receives read access only to its standard library. The C/C++ compiler receives read-only toolchain files and a temporary writable work directory with a monitored size cap. The resulting program runs in a new store with no mounted files. Wasmtime and compiler modules are security dependencies. Use a separate, minimally privileged Mac account for real contests. The worker keeps up to eight compiled C/C++ modules in memory under a 16 MiB combined Wasm file budget. Each case starts a fresh Wasmtime store with its own stdin, time and memory limits. Restart the worker after installing a different toolchain. WASI Python and C/C++ do not provide every feature of desktop runtimes.
 
 For a SQLite dry run, start the backend with `APP_ENV=development LOCAL_DEMO=1 JUDGE_PROVIDER=worker` and the same `WORKER_SECRET`. Use a newly initialized demo database, set `BACKEND_URL=http://127.0.0.1:8000`, and pass `--allow-local` to the worker. Production always uses HTTPS.
 
@@ -184,3 +184,15 @@ This experimental option is for trusted, individually reviewed console programs.
 5. Finish active jobs before disabling this option. Stop the worker with Ctrl+C. For Python/C/C++ only, use section 3.
 
 The browser runner obtains the hosted runtime over the network. The compiler browser receives source without private stdin. The second browser blocks new intercepted requests before importing classes and stdin. Expected answers remain on the backend. A slow browser launch can exceed the 65-second worker deadline and trigger retries. See [security limitations](SECURITY.md).
+
+## 5. Automatic Java through Judge0
+
+Keep `JUDGE_PROVIDER=worker` to run Python, C, and C++ on the Mac. For automatic Java, configure `WORKER_JAVA_PROVIDER=judge0` and the existing `JUDGE0_URL` and provider credentials in the AYPC backend. Use a trusted HTTPS Judge0 instance with a supported Java version and enforced sandbox, network and resource limits. Judge0 receives Java source and private case inputs. Expected answers stay in AYPC. The backend requests network access disabled for each submission. Verify what the Judge0 installation enforces in staging.
+
+Configure an external scheduler to call AYPC's bearer-protected `POST /api/v1/judging/reconcile` as described in [Deployment](DEPLOYMENT.md). In this mode that endpoint processes Java only. Finish existing Java reviews and drain jobs before changing modes. Start the Mac worker with:
+
+```sh
+sh scripts/start-site-worker.sh --managed-java
+```
+
+Check **Setup → Provider**, then verify an accepted Java program, a compiler error and a timeout in staging. Automated Java requires the separate Judge0 service and scheduler. The local CheerpJ path still requires manual review. These changes add no new database migration beyond the repository's existing migration sequence.

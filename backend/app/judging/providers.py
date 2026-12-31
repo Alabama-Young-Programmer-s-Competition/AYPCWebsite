@@ -122,7 +122,11 @@ def provider() -> Provider:
 
 
 def reviewed_java_enabled():
-    return os.getenv("JAVA_REVIEW_ENABLED") == "1" and worker_mode() and not local()
+    return os.getenv("JAVA_REVIEW_ENABLED") == "1" and worker_mode() and not local() and not managed_java()
+
+
+def managed_java():
+    return worker_mode() and os.getenv("WORKER_JAVA_PROVIDER") == "judge0"
 
 
 def worker_mode() -> bool:

@@ -193,7 +193,8 @@ export function problemForm({ e, problem: p, me }: View) {
     </select></label><div class="actions">
     <button class="primary">Save problem</button>
     ${p && html`<button type="submit" value="copy">Duplicate</button>
-      ${p.reference_source?.trim() && html`<button type="button" data-action="validate" data-id="${p.id}">Validate saved tests</button>`}
+      <button type="button" data-action="domjudge-package" data-id="${p.id}">Download DOMjudge package</button>
+      ${!me.domjudge && p.reference_source?.trim() && html`<button type="button" data-action="validate" data-id="${p.id}">Validate saved tests</button>`}
       <button type="button" class="danger" data-action="delete" data-id="${p.id}">Delete</button>`}</div></form>`)
 }
 

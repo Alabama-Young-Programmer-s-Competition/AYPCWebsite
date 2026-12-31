@@ -63,3 +63,7 @@ Apply [migration 005](supabase/migrations/005_competition.sql) after 004 before 
 - **Problems** supports an introductory statement, separate constraints, examples, a PNG diagram and a downloadable PDF. To use Typst, export a PDF in your authoring environment and attach it. The repository has no bundled Typst runtime or sandboxed compiler. Existing sanitized Markdown stays readable. Each attachment has a 1 MiB limit and PNG dimensions are limited to 4096 per side. Use trusted author-provided PDFs. Signature checks cannot certify PDF content.
 - To create a bonus, choose a published main problem in **Bonus challenge**. Give the variant its own title, tests, divisions, eligibility and reward. Prize-only variants contribute zero points, solves or penalties. The accepted entries table lists candidates for manual eligibility review. Language restrictions are enforced on submission.
 - **End early** and the scheduled deadline both cancel unfinished attempts, including pending Java reviews. Finish any desired reviews and rejudging before ending. Standings then show final placements when visible. Select **Publish results** to publish explicitly.
+
+## DOMjudge
+
+To run judging on a separate DOMjudge installation, follow [DOMjudge setup](docs/DOMJUDGE.md) for the migration, environment variables, problem import and staging rehearsal.

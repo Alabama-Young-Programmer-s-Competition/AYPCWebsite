@@ -1,11 +1,12 @@
 import csv
+from zipfile import ZipFile
 import io
 import json
 from fastapi import APIRouter, Depends, Query, Response
 
 from app.db import limit, local, require, transaction, uid
-from app.judging import worker
-from app.judging.providers import LANGUAGES, MockJudgeProvider, provider, reviewed_java_enabled, worker_mode
+from app.judging import domjudge, worker
+from app.judging.providers import LANGUAGES, MockJudgeProvider, provider, reviewed_java_enabled, worker_mode, managed_java
 from app.judging.queue import enqueue, review_java, submit
 from app.schemas import Reply, Answer, JavaReview, Join, Notice, Problem, Question, Submission, Team
 from app.security import event, identity
@@ -21,8 +22,10 @@ def me(user=Depends(identity)):
     if worker_mode():
         with transaction() as db:
             enabled = list(worker.languages(db, require_online=False))
+        if managed_java():
+            enabled = [lang for lang in enabled if lang != "java"] + ["java"]
     return {**user, "languages": LANGUAGES, "demo": local(), "mock": isinstance(provider(), MockJudgeProvider),
-            "reviewed_java": reviewed_java_enabled(), "worker_mode": worker_mode(), "worker_languages": enabled}
+            "domjudge": domjudge.enabled(), "reviewed_java": reviewed_java_enabled(), "worker_mode": worker_mode(), "worker_languages": enabled}
 
 
 @router.get("/competitions", tags=["Competitions"])
@@ -124,7 +127,7 @@ def rejudge(sid: str, e=Depends(event)):
     require(e.admin or s["team_id"])
     if s["language"] == "java":
         require(s["verdict"] not in ("Pending", "Rejected"), "Review required", 409)
-        if worker_mode() and not local():
+        if worker_mode() and not local() and not managed_java():
             require(reviewed_java_enabled() and e.db.get(
                 "select 1 from audit_logs where competition_id=? and action='java_approve' and target=?", e.id, sid),
                 "Reviewed Java approval required", 409)
@@ -240,6 +243,25 @@ def preview(team: str, e=Depends(event)):
     data.pop("members", None)
     data["preview"] = True
     return data
+
+
+@contest.get("/problems/{pid}/domjudge.zip")
+def export_domjudge_problem(pid: str, e=Depends(event)):
+    require(e.admin)
+    rows = e.problems(private=True, pid=pid)
+    require(rows, "Problem not found", 404)
+    problem = rows[0]
+    output = io.BytesIO()
+    with ZipFile(output, "w") as archive:
+        archive.writestr("problem.yaml", json.dumps({"name": problem["title"]}))
+        archive.writestr("domjudge-problem.ini", f'timelimit = {problem.get("seconds") or e.cfg.seconds}\n')
+        for category, key in (("sample", "examples"), ("secret", "tests")):
+            for index, case in enumerate(problem.get(key, []), 1):
+                stem = f"data/{category}/{index:03d}"
+                archive.writestr(stem + ".in", case["stdin"])
+                archive.writestr(stem + ".ans", case["expected"])
+    return Response(output.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": "attachment; filename=domjudge-problem.zip"})
 
 
 @contest.get("/problems/{pid}/assets/{kind}")

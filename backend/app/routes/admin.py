@@ -3,8 +3,8 @@ import os
 import secrets
 from fastapi import APIRouter, Depends, Header
 from app.db import Error, limit, local, require, transaction, uid, now
-from app.judging import queue, worker
-from app.judging.providers import provider, worker_mode
+from app.judging import domjudge, queue, worker
+from app.judging.providers import provider, worker_mode, managed_java
 from app.schemas import Action, Assignment, Competition, Division, Submission, WorkerClaim, WorkerResult
 from app.security import event, identity
 from app.services import management
@@ -21,9 +21,27 @@ def create_competition(data: Competition, user=Depends(identity)):
         if worker_mode():
             if "languages" not in data.config.model_fields_set:
                 data.config.languages = ["python"]
-            available = {"python"} | worker.languages(db, require_online=False).keys()
+            available = {"python"} | worker_versions(db, require_online=False).keys()
             require(set(data.config.languages) <= available, "Start a worker that supports the selected languages", 422)
         return create(db, user, data)
+
+
+async def domjudge_status(event=None):
+    judge = domjudge.DOMjudge()
+    async with judge.client:
+        return await (judge.validate(event) if event else judge.languages())
+
+
+def worker_versions(db, require_online=True):
+    versions = worker.languages(db, require_online=require_online and not managed_java())
+    if managed_java():
+        try:
+            java = asyncio.run(provider().languages()).get("java")
+        except Exception:
+            java = None
+        if java:
+            versions["java"] = java
+    return versions
 
 
 @router.get("/judging/status")
@@ -32,18 +50,23 @@ def status(user=Depends(identity)):
         require(user["admin"] or db.get("select 1 from competition_staff where user_id=?", user["id"]))
         limit(db, "check:" + user["id"])
         if worker_mode():
-            return worker.languages(db)
+            return worker_versions(db)
     try:
-        return asyncio.run(provider().languages())
+        return asyncio.run(domjudge_status() if domjudge.enabled() else provider().languages())
     except Exception:
         raise Error("Judging provider unavailable", 503)
 
 
 @router.post("/judging/reconcile")
 def reconcile(authorization: str = Header("")):
-    require(not worker_mode(), "Use the WebAssembly worker endpoints", 409)
+    require(not worker_mode() or managed_java(), "Use the WebAssembly worker endpoints", 409)
     if not local():
         _verify_worker_secret(authorization)
+    if domjudge.enabled():
+        try:
+            return asyncio.run(queue.process())
+        except (KeyError, ValueError):
+            raise Error("Check DOMjudge provider settings", 503)
     return asyncio.run(queue.process())
 
 
@@ -77,6 +100,8 @@ def record_job(data: WorkerResult):
 def configure(data: Competition, e=Depends(event)):
     require(e.admin and e.state in ("draft", "registration", "ready", "live"))
     c = data.config
+    if domjudge.enabled():
+        require(not c.partial, "DOMjudge mode supports full credit only", 422)
     previous = e.cfg.model_dump()
     changed = [key for key, value in c.model_dump().items() if value != previous[key]]
     if e.row["name"] != data.name:
@@ -95,7 +120,7 @@ def configure(data: Competition, e=Depends(event)):
                     for p in e.problems()), "Keep a supported language for each challenge", 422)
     if worker_mode():
         worker.require_supported(c.languages)
-        available = {"python", *e.cfg.languages} | worker.languages(e.db, require_online=False).keys()
+        available = {"python", *e.cfg.languages} | worker_versions(e.db, require_online=False).keys()
         require(set(c.languages) <= available, "Start a worker that supports the selected languages", 422)
     teams = e.teams()
     require(len(teams) <= c.capacity and all(t["size"] <= c.maximum and (t["school"] or not c.require_school) for t in teams),
@@ -117,10 +142,12 @@ def transition(data: Action, e=Depends(event)):
     if data.action in ("register", "start"):
         limit(e.db, "launch:" + e.user["id"])
         if worker_mode():
-            versions = worker.languages(e.db)
+            versions = worker_versions(e.db)
         else:
             try:
-                versions = asyncio.run(provider().languages())
+                versions = asyncio.run(domjudge_status(e) if domjudge.enabled() else provider().languages())
+            except Error:
+                raise
             except Exception:
                 raise Error("Judge unavailable. Check provider settings.", 503)
         missing = set(e.cfg.languages) - versions.keys()

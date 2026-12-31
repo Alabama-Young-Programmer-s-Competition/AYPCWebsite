@@ -14,7 +14,8 @@ def initialize(path, live=True):
     db = sqlite3.connect(path)
     db.execute("pragma foreign_keys=on")
     for migration in sorted((ROOT/"migrations").glob("*.sql")):
-        db.executescript(migration.read_text().split("-- PostgreSQL only")[0] + "\ncommit;")
+        portable, marker, _ = migration.read_text().partition("-- PostgreSQL only")
+        db.executescript(portable + ("\ncommit;" if marker else ""))
     db.executescript((ROOT/"seed.sql").read_text())
     for name in ["admin", "judge", "student", "rival", "partner"]:
         db.execute("insert into profiles(id,email,admin) values (?,?,?)", (name, name + "@example.test", int(name == "admin")))

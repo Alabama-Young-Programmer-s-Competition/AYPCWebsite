@@ -1,5 +1,6 @@
 """C and C++ compilation in pinned WASI compiler modules, then isolated WASI execution."""
-from hashlib import file_digest
+from collections import OrderedDict
+from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread, Timer
@@ -114,12 +115,36 @@ class CFamilySandbox:
             )
         self.clang = WasiProcess(clang)
         self.linker = WasiProcess(linker)
+        # Worker jobs run serially. Cache compiled modules only and never share a guest Store.
+        self.cache = OrderedDict()
+        self.cache_bytes = 0
 
     def run(self, source, stdin, seconds, memory, language="c"):
         if language not in ("c", "cpp"):
             return Result("internal error")
         if not 0.1 <= seconds <= 10 or not 16 <= memory <= 512:
             return Result("internal error")
+        source_bytes = source.encode("utf-8")
+        if len(source_bytes) > 65536:
+            return Result("compilation error", stderr="Source exceeds the size limit.")
+        key = language, sha256(source_bytes).digest()
+        cached = self.cache.get(key)
+        if cached is None:
+            compiled = self.compile(source, language)
+            if isinstance(compiled, Result):
+                return compiled
+            program, size = compiled
+            self.cache[key] = (program, size)
+            self.cache_bytes += size
+            while len(self.cache) > 8 or self.cache_bytes > 16 * 1024 * 1024:
+                _, (_, removed_size) = self.cache.popitem(last=False)
+                self.cache_bytes -= removed_size
+        else:
+            self.cache.move_to_end(key)
+            program, _ = cached
+        return program.run(["/main.wasm"], stdin, seconds, memory)
+
+    def compile(self, source, language):
         with TemporaryDirectory(prefix="aypc-compile-") as name:
             work = Path(name)
             source_path = work / ("main.cpp" if language == "cpp" else "main.c")
@@ -135,6 +160,12 @@ class CFamilySandbox:
                 compiler_args += ["-x", "c++"]
                 if (self.sysroot / "include/c++/v1").is_dir():
                     compiler_args += ["-internal-isystem", "/sys/include/c++/v1"]
+                if not any((self.sysroot / directory / "bits/stdc++.h").is_file()
+                           for directory in ("include", "include/c++/v1")):
+                    header = Path(__file__).with_name("stdcxx.h")
+                    (work / "bits").mkdir()
+                    (work / "bits/stdc++.h").write_bytes(header.read_bytes())
+                    compiler_args += ["-internal-isystem", "/work"]
             if self.wapm:
                 # The WAPM sysroot lacks Clang's resource headers. Its prebuilt
                 # algorithm templates also require compiler-rt, absent here.
@@ -171,11 +202,7 @@ class CFamilySandbox:
                 return link_result
             if not wasm_path.is_file() or wasm_path.is_symlink() or wasm_path.stat().st_size > PROGRAM_LIMIT:
                 return Result("compilation error", stderr="Linked program was missing or exceeded its size limit.")
-            program = WasiProcess(wasm_path)
-            result = program.run(["/main.wasm"], stdin, seconds, memory)
-            status = "memory limit" if result.status == "work limit" else result.status
-            return Result(status, result.stdout, result.stderr, min(
-                compile_result.elapsed + link_result.elapsed + result.elapsed, 30))
+            return WasiProcess(wasm_path), wasm_path.stat().st_size
 
     def check(self, language):
         if language == "c":
@@ -193,9 +220,7 @@ int main(void) {
 """
         elif language == "cpp":
             source = r"""
-#include <algorithm>
-#include <iostream>
-#include <vector>
+#include <bits/stdc++.h>
 static_assert(__cplusplus == 201703L);
 int main() {
     std::vector<int> a(2);

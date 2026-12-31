@@ -30,7 +30,7 @@ async function request<T>(token: string, path: string, method = 'GET', body?: un
     const error = await response.json().catch(() => null)
     throw Error(error?.detail || 'Server error ' + response.status)
   }
-  if (path.endsWith('/export')) return await response.blob() as T
+  if (path.endsWith('/export') || path.endsWith('/domjudge.zip')) return await response.blob() as T
   return response.json()
 }
 

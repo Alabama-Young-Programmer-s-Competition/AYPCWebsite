@@ -592,10 +592,13 @@ async function click(action: string, id: string) {
       if (message) return run('/clarifications', { message: 'Staff report ' + id + ' · ' + message })
       break
     }
+    case 'domjudge-package':
     case 'export': {
+      const path = action === 'export' ? '/leaderboard/export' : '/problems/' + id + '/domjudge.zip'
+      notify('Preparing download…')
       const a = document.createElement('a')
-      a.href = URL.createObjectURL(await api<Blob>(token, root + '/leaderboard/export'))
-      a.download = 'AYPC-results.csv'
+      a.href = URL.createObjectURL(await api<Blob>(token, root + path))
+      a.download = action === 'export' ? 'AYPC-results.csv' : 'domjudge-problem.zip'
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 1000)
     }
@@ -693,13 +696,19 @@ signIn(next => {
   }).finally(() => { openingSession = false })
 })
 icons()
+let lastDashboardPoll = 0
 setInterval(() => { if (view && !document.hidden) tick() }, 1000)
 setInterval(() => {
   if (projection && !document.hidden && token && !openingSession) return void projector()
   if (browsing || !root || document.hidden || busy || polling || openingSession) return
   if (view && ['draft','published','archived'].includes(view.e.state) && performance.now()-clockStart < 30000) return
   if ((view?.page === 'Integrity' && view.e.state !== 'live') || view?.page.startsWith('Edit/') || (view?.page === 'Setup' && view.e.state === 'draft')) return
+  const pending = view?.e.history.some(s => ['Queued','Running','Compiling'].includes(s.verdict) ||
+    (s.verdict === 'Pending' && !(s.language === 'java' && me.reviewed_java)))
+  const interval = pending ? 3000 : demo ? 4000 : 12000
+  if (performance.now() - lastDashboardPoll < interval) return
+  lastDashboardPoll = performance.now()
   polling = true
   void refresh().catch(err => { el('#error').textContent = String(err) }).finally(() => { polling = false })
-}, 1000 * (demo ? 4 : 12))
+}, 1000)
 setInterval(() => { if (me?.demo && !me.worker_mode) void api(token, '/judging/reconcile', 'POST').catch(notify) }, 2000)

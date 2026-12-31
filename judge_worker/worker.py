@@ -81,12 +81,20 @@ def work_once(api, sandboxes):
         # Guest source, input and output never appear in the worker's logs.
         print("Sandbox execution failed. The server will retry the job.", flush=True)
         result = {"status": "internal error"}
-    try:
-        api.post("/result", {"job_id": job["id"], "lease": job["lease"], **result})
-    except HTTPError as error:
-        if error.code != 409:
-            raise
-        print("Job lease expired or changed. Continuing.", flush=True)
+    payload = {"job_id": job["id"], "lease": job["lease"], **result}
+    for attempt in range(2):
+        try:
+            api.post("/result", payload)
+            break
+        except HTTPError as error:
+            if error.code == 409:
+                print("Job already recorded or lease expired. Continuing.", flush=True)
+                break
+            if attempt or error.code < 500:
+                raise
+        except (URLError, TimeoutError):
+            if attempt:
+                raise
     return True
 
 

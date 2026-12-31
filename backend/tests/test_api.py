@@ -499,3 +499,107 @@ def test_freeze_keeps_place_and_end_releases_snapshot(client):
     client.post(root+"/actions",headers=admin,json={"action":"end"}).raise_for_status()
     assert board(rival)[0]["id"] == "red"
     assert not client.get(root,headers=student).json()["frozen"]
+
+
+def test_domjudge_retry_poll_and_finalize(client, monkeypatch):
+    import asyncio
+    import base64
+    import io
+    import json
+    from zipfile import ZipFile
+
+    import httpx
+    from app.db import transaction
+    from app.judging import domjudge, queue
+
+    admin = {"Authorization": "Bearer admin"}
+    monkeypatch.setenv("JUDGE_PROVIDER", "domjudge")
+    monkeypatch.setenv("DOMJUDGE_CONTESTS", '{"invitational":{"contest":"regional","team":"relay","problems":{"ferry":"tickets"}}}')
+    monkeypatch.setenv("DOMJUDGE_API_URL", "https://domjudge.example/api/v4")
+    monkeypatch.setenv("DOMJUDGE_USERNAME", "fixture")
+    monkeypatch.setenv("DOMJUDGE_PASSWORD", "fixture")
+    data = dict(problem_id="ferry", language="java", source="public class Main {}", request_id="remote")
+    assert client.get(root+"/problems/ferry/domjudge.zip", headers=student).status_code == 403
+    package = client.get(root+"/problems/ferry/domjudge.zip", headers=admin)
+    with ZipFile(io.BytesIO(package.content)) as archive:
+        assert archive.read("data/secret/001.ans").decode().strip() == "29"
+
+    submitted = client.post(root+"/submissions", headers=student, json=data)
+    assert submitted.status_code == 202
+    sid = submitted.json()["id"]
+    with transaction() as db:
+        assert db.need("select count(*) as n from judging_jobs")["n"] == 1
+    assert queue.claim() is None
+    external = "aypc-" + sid + "-1"
+    stored = None
+    polls = 0
+
+    def remote(request):
+        nonlocal stored, polls
+        base = "/api/v4/contests/regional"
+        assert request.headers.get("Authorization", "").startswith("Basic ")
+        if request.method == "PUT":
+            assert request.url.path == base + "/submissions/" + external
+            body = json.loads(request.content)
+            assert body["entry_point"] == "Main"
+            assert body["problem_id"] == "tickets"
+            with ZipFile(io.BytesIO(base64.b64decode(body["files"][0]["data"]))) as archive:
+                assert archive.read("Main.java").decode() == data["source"]
+            if stored:
+                return httpx.Response(400)
+            stored = {k: body[k] for k in ("id", "team_id", "problem_id", "language_id")}
+            raise httpx.ReadTimeout("response lost", request=request)
+        if request.url.path.endswith("/submissions/"+external):
+            return httpx.Response(200, json=stored)
+        assert request.url.path == base + "/judgements"
+        assert request.url.params["submission_id"] == external
+        polls += 1
+        return httpx.Response(200, json=[{"id": "7", "submission_id": external,
+            "judgement_type_id": None if polls == 1 else "AC"}])
+
+    async def drain():
+        judge = domjudge.DOMjudge(httpx.MockTransport(remote))
+        async with judge.client:
+            for _ in range(3):
+                with transaction() as db:
+                    db.execute("update judging_jobs set due=0")
+                assert await queue.process(judge=judge) == {"processed": 1}
+    asyncio.run(drain())
+    assert client.get(root+"/submissions/"+sid,headers=student).json()["verdict"] == "Accepted"
+    assert client.get(root,headers=student).json()["mine"]["score"] == 100
+    late = client.post(root+"/submissions", headers=student, json=dict(data, request_id="late"))
+    lease = queue.claim(provider_name="domjudge")
+    client.post(root+"/actions", headers=admin, json={"action":"end"}).raise_for_status()
+    assert not queue.finish(lease, {"verdict":"Accepted"}, require_fresh=True)
+    late_url = root+"/submissions/"+late.json()["id"]
+    assert client.get(late_url, headers=student).json()["verdict"] == "Cancelled"
+
+
+def test_worker_managed_java_routes_only_to_scheduler(client, monkeypatch):
+    from app.db import transaction
+    from app.judging import queue
+    from app.judging.providers import MockJudgeProvider
+
+    monkeypatch.setenv("JUDGE_PROVIDER", "worker")
+    monkeypatch.setenv("WORKER_JAVA_PROVIDER", "judge0")
+    monkeypatch.setenv("JAVA_REVIEW_ENABLED", "1")
+    secret = "test-worker-secret-for-managed-java"
+    monkeypatch.setenv("WORKER_SECRET", secret)
+    headers = {"Authorization": "Bearer " + secret}
+    api = "/api/v1/judging"
+    monkeypatch.setattr(queue, "provider", MockJudgeProvider)
+    assert client.post(api+"/worker/preflight", headers=headers, json={"languages":["java"]}).status_code == 422
+    for language, source in [("python", "MOCK_ACCEPT"), ("java", "class Main {} // MOCK_ACCEPT")]:
+        sent = client.post(root+"/submissions", headers=student, json={
+            "problem_id":"ferry", "request_id":language, "language":language, "source":source})
+        sent.raise_for_status()
+        if language == "java":
+            java_path = root+"/submissions/"+sent.json()["id"]
+    assert client.get(java_path, headers=student).json()["verdict"] == "Queued"
+    for _ in range(2):
+        client.post(api+"/reconcile", headers=headers).raise_for_status()
+        with transaction() as db:
+            db.execute("update judging_jobs set due=0")
+    assert client.get(java_path, headers=student).json()["verdict"] == "Accepted"
+    lease = client.post(api+"/worker/claim", headers=headers, json={"languages":["python"]}).json()
+    assert lease["language"] == "python"
