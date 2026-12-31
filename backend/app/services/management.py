@@ -54,7 +54,7 @@ def history(e, offset=0, size=30):
                 left join teams t on t.id=s.team_id join problems p on p.id=s.problem_id where s.competition_id=?"""
     args = [e.id]
     if not e.staff:
-        if not e.team:
+        if e.needs_agreement() or not e.team:
             return []
         query += " and s.team_id=?"
         args.append(e.team["id"])
@@ -84,6 +84,9 @@ def dashboard(e):
             "problems": problems, "board": board, "questions": questions,
             "mine": next((r for r in actual if r["id"] == team_id), None),
             "history": history(e), "notices": db.rows("select id,message,sent from announcements where competition_id=? order by sent desc", e.id)}
+    data["needs_agreement"] = e.needs_agreement()
+    if data["needs_agreement"]:
+        data["questions"] = []
     if data["mine"] and frozen and not e.staff:
         data["mine"]["rank"] = next((r["rank"] for r in board if r["id"] == team_id), None)
     if e.team:

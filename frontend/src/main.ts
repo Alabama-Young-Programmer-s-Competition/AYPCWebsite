@@ -1,3 +1,5 @@
+import { monitor, type Monitor } from './services/integrity'
+import { bindIntegrity } from './pages/integrity'
 import type { EventData, Profile, View, Submission, Problem } from './types'
 import type { mount } from './components/editor'
 import { html, el, put, empty, option } from './components/ui'
@@ -18,6 +20,7 @@ const title = "Alabama Young Programmer's Competition"
 let token = '', root = '', serial = 0, clockStart = 0, toastTimer = 0
 let me: Profile
 let view: View | undefined
+let activity: Monitor
 let editor: ReturnType<typeof mount> | undefined
 let busy = false, dirty = false, polling = false
 let providerStatus = ''
@@ -77,11 +80,18 @@ function draw() {
   editor = undefined
   dirty = false
   render(view)
+  const pid = view.page.startsWith('Solve/') ? view.page.split('/')[1] : undefined
+  activity?.open(view.e.problems.some(p => p.id === pid) ? pid : undefined)
+  const integrity = document.getElementById('integrity')
+  if (integrity) {
+    const url = root + '/integrity'
+    bindIntegrity(integrity, view.e, (path, method, body) => api(token, url + path, method, body))
+  }
   tick()
   void check()
   const host = document.getElementById('editor')
   if (host) void import('./components/editor').then(module => {
-    if (host.isConnected && view) editor = module.mount(view, notify)
+    if (host.isConnected && view) editor = module.mount(view, notify, activity)
   }).catch(notify)
 }
 
@@ -110,7 +120,16 @@ async function refresh(force = false) {
   const focused = document.activeElement
   const editing = /^(Solve|Edit|Setup)/.test(view.page) || dirty || !!focused?.closest('form') ||
     (!!focused?.closest('#page') && focused.matches(':focus-visible'))
-  if (reset || force || old?.e.state !== e.state || !editing) draw()
+  const changed = reset || old?.e.state !== e.state || old?.e.needs_agreement !== e.needs_agreement || old?.e.eligible !== e.eligible
+  if (changed) {
+    editor?.dispose()
+    editor = undefined
+    activity?.stop()
+    const url = root + '/integrity/events'
+    activity = monitor(view, events => api(token, url, 'POST', { events }), notify)
+  }
+  activity?.extend(e.ends)
+  if (changed || force || !editing) draw()
   else { shell(view); icons(); tick() }
 }
 
@@ -119,6 +138,8 @@ async function choose(id: string) {
   picker.value = id
   editor?.dispose()
   editor = undefined
+  activity?.stop()
+  activity = undefined
   view = undefined
   dialog.close()
   providerStatus = ''
@@ -286,7 +307,15 @@ async function click(action: string, id: string) {
       else menu.focus()
       return
     }
-    case 'exit': return signOut()
+    case 'exit':
+      editor?.dispose()
+      editor = undefined
+      activity?.stop()
+      return signOut()
+    case 'agree': return run('/integrity/agreement', undefined, 'POST', 'Overview')
+    case 'fullscreen':
+      if (!document.fullscreenEnabled) return notify('This browser does not support fullscreen.')
+      return document.documentElement.requestFullscreen()
     case 'dismiss': el('.toast').hidden = true; return
     case 'close': dialog.close(); return
     case 'check': return check(true)
@@ -415,7 +444,7 @@ document.addEventListener('click', ev => {
 })
 el('#page').addEventListener('input', ev => {
   const form = (ev.target as Element).closest('form')
-  if (!form) return
+  if (!form || form.closest('#integrity')) return
   dirty = true
   if (view?.page === 'Setup') {
     form.dataset.dirty = 'true'
@@ -458,7 +487,7 @@ icons()
 setInterval(() => { if (view && !document.hidden) tick() }, 1000)
 setInterval(() => {
   if (!root || document.hidden || busy || polling || openingSession) return
-  if (view?.page.startsWith('Edit/') || (view?.page === 'Setup' && view.e.state === 'draft')) return
+  if (view?.page === 'Integrity' || view?.page.startsWith('Edit/') || (view?.page === 'Setup' && view.e.state === 'draft')) return
   polling = true
   void refresh().catch(err => { el('#error').textContent = String(err) }).finally(() => { polling = false })
 }, 1000 * (demo ? 4 : 12))

@@ -18,3 +18,16 @@ Apply the SQL migrations in numerical order. Keep subsequent changes in numbered
 Times used for scheduling and ranking are Unix milliseconds. Creation metadata uses database timestamps. Text documents store validated JSON for portability. Edit event data through the API so cross-event checks, JSON fields and normalized links remain consistent.
 
 RLS is enabled throughout. Authenticated users can read only their own profile through the data API. Other direct access defaults to deny. A trusted backend connection bypasses RLS and must always scope queries to the authenticated event. The development SQL seed inserts a fictional draft, teams and problems. Only the SQLite initializer adds fixture accounts and activates the event. Never load predictable demo invitations into production.
+
+### Integrity retention
+
+Apply `supabase/migrations/004_integrity.sql` once before enabling integrity settings. The migration adds a private RLS-protected event table and an owner-run cleanup function. Never grant participants direct database access. The event/team composite key binds the roster, and user, submission and problem IDs reference existing records. A scoped client key deduplicates retries. Settings live in competition_settings JSON and old competitions default to disabled. Existing SQLite demos need a fresh fixture at a new DEMO_DB path or the portable portion of migration 004 through the PostgreSQL-only marker followed by COMMIT.
+
+The API stops serving records at the event end plus the configured 1–90 days (default 14). **Schedule physical deletion separately.** In Supabase Cron with pg_cron enabled, run the following once as database owner, or configure an equivalent trusted scheduled SQL job.
+
+```sql
+select cron.schedule('aypc-integrity-retention', '*/15 * * * *',
+  'select public.purge_expired_integrity()');
+```
+
+The function removes at most 5,000 expired rows per call. Verify the job runs and adjust frequency for volume. For development SQLite databases remove expired fixtures according to your local data policy. The policy covers agreement, telemetry, review notes, comparison excerpts and snapshots. Original submissions, operational audit logs and backups have separate lifetimes.

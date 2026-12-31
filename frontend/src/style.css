@@ -360,3 +360,10 @@ dialog::backdrop, .shade { background: #070b14a6; }
 .form-section[open] summary, #schedule p { margin-block: 8px 14px; }
 .save-row { position: sticky; bottom: 0; background: var(--paper); padding-block: 12px; border-top: 1px solid var(--line); }
 #save-state, #setup-status { color: var(--muted); }
+
+.integrity-notice { margin-bottom: 16px; color: var(--secondary); font-size: .9rem; }
+.integrity-notice summary, #integrity summary { cursor: pointer; font-weight: 600; }
+.integrity-notice p, #scan { margin-block: 10px; }
+#integrity > div { min-width: 0; }
+#integrity td p { max-width: 44ch; overflow-wrap: anywhere; }
+#evidence pre { max-height: 50vh; overflow: auto; }

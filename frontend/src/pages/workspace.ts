@@ -1,3 +1,4 @@
+import { disclosure, integrityPanel } from './integrity'
 import type { View } from '../types'
 import { html, el, put, icon, badge, empty } from '../components/ui'
 import { overview, history, problems, teams, messages, board } from './contest'
@@ -7,7 +8,7 @@ import { icons } from '../components/icons'
 
 const navigation: Record<string, string> = {
   Overview: 'gauge', Problems: 'braces', Submissions: 'clipboard-list', Leaderboard: 'trophy', Messages: 'messages-square',
-  Team: 'users', Rules: 'book-open', Setup: 'settings', People: 'users'
+  Team: 'users', Rules: 'book-open', Setup: 'settings', People: 'users', Integrity: 'clipboard-list'
 }
 
 export function shell({ page, e, me, problem }: View) {
@@ -27,7 +28,7 @@ export function shell({ page, e, me, problem }: View) {
   if (nav.dataset.role !== e.role) {
     const visible = Object.keys(navigation).filter(name => {
       if (name === 'Team') return !staff
-      if (['Setup', 'People'].includes(name)) return e.role === 'admin'
+      if (['Setup', 'People', 'Integrity'].includes(name)) return e.role === 'admin'
       return true
     })
     put(nav, html`${visible.map(name => html`<button data-go="${name}">
@@ -67,6 +68,7 @@ export function content(w: View) {
     case 'Messages': return messages(e)
     case 'Team': return teams(e)
     case 'Rules': return html`<article class="rules whitespace-pre-wrap">${e.config.rules || 'No rules posted.'}</article>`
+    case 'Integrity': return admin ? integrityPanel(e) : empty('Administrator only')
     case 'People': return admin ? people(e) : empty('Administrator only')
     case 'Setup': return admin ? setup(w) : empty('Administrator only')
     default: return overview(w)
@@ -75,7 +77,7 @@ export function content(w: View) {
 
 export function render(w: View) {
   shell(w)
-  put('#page', content(w))
+  put('#page', html`${disclosure(w.e)}${!w.e.needs_agreement && content(w)}`)
   if (w.page.startsWith('Solve/') && document.getElementById('markdown')) {
     const p = w.e.problems.find(x => x.id === w.page.split('/')[1])
     if (p) renderMarkdown(p.description)

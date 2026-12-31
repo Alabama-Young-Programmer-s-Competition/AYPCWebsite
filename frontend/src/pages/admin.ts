@@ -1,3 +1,4 @@
+import { switches, thresholds, type Policy } from '../services/integrity'
 import type { View, Settings, Division, Example, EventData, Profile } from '../types'
 import { html, table, badge, panel, check, option, el } from '../components/ui'
 import { dateInput } from '../services/utils'
@@ -25,6 +26,10 @@ export function settingsData(data: FormData, config: Settings) {
   for (const [k, v] of Object.entries(config)) {
     const raw = String(data.get(k) || '')
     result[k] = dates.includes(k) ? Date.parse(raw) || 0 : typeof v === 'boolean' ? data.has(k) : typeof v === 'number' ? Number(raw) : raw
+  }
+  if (config.integrity) {
+    result.integrity = Object.fromEntries(Object.entries(config.integrity).map(([key, value]) =>
+      [key, typeof value === 'boolean' ? data.has('integrity_' + key) : Number(data.get('integrity_' + key))]))
   }
   if (!data.has('scheduled')) {
     for (const key of dates) result[key] = 0
@@ -103,6 +108,13 @@ export function setup({ e, me }: View) {
       </div></div>
     ${Object.entries(sections).map(([section, labels]) => html`<details class="form-section"><summary>${section}</summary>
       <div class="fields">${Object.entries(labels).map(([key, label]) => setting(key, label, c[key as keyof Settings]))}</div></details>`)}
+    ${c.integrity && html`<details class="form-section"><summary>Integrity settings</summary>
+      <p>Live round only. Review signals never change scores. Warnings can be local without recording paste sizes.</p>
+      <div class="fields">${Object.entries(switches).map(([key, label]) => setting('integrity_' + key, label, c.integrity[key as keyof Policy]))}</div>
+      <h3 class="form-section">Review thresholds</h3>
+      <div class="fields">${Object.entries(thresholds).map(([key, label]) => setting('integrity_' + key, label, c.integrity[key as keyof Policy]))}</div>
+      <p>History records editor snapshots. Choose 1–90 days of retention. Scans use 50–100% similarity.</p>
+    </details>`}
     <div class="actions save-row"><button class="primary">${locked ? 'Settings locked' : 'Save settings'}</button>
       <span id="save-state" role="status">${locked ? 'Registration has opened.' : ''}</span></div>
   </fieldset></form>`

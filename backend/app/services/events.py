@@ -96,12 +96,20 @@ class Event:
             return self.state in ("registration", "ready") and 0 < self.cfg.practice <= self.time < self.cfg.start
         return self.state in ("live", "finished", "published", "archived")
 
+    def needs_agreement(self):
+        if self.staff or not self.team or self.state != "live" or not self.cfg.integrity.agreement:
+            return False
+        if not hasattr(self, "_agreed"):
+            self._agreed = self.db.get("""select 1 from integrity_events where competition_id=?
+                and team_id=? and user_id=? and kind='agree'""", self.id, self.team["id"], self.user["id"])
+        return not self._agreed
+
     def visible(self, problems=None):
         if problems is None:
             problems = self.problems()
         if self.staff:
             return problems
-        if not self.eligible():
+        if self.needs_agreement() or not self.eligible():
             return []
         return [p for p in problems if self.released(p) and self.team["division_id"] in p["divisions"]]
 

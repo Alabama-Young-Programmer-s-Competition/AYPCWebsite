@@ -48,3 +48,7 @@ For an optional local Mac integration test, see the [Combined competition rehear
 - [Contributing](docs/CONTRIBUTING.md) and [roadmap](docs/ROADMAP.md)
 
 Run a staging rehearsal before hosting students. The managed integrations and serverless capacity need verification in your environment.
+
+## Competition integrity
+
+Apply migration 004 and schedule expiry cleanup as described in [Database](docs/DATABASE.md). In a draft, open **Setup → Integrity settings**, select only the checks you need, and save. All switches default off. The agreement, monitoring and review queue apply to the live round. Review activity under **Integrity**. After the event, select a problem to run a similarity scan. See [Integrity](docs/INTEGRITY.md) for the review process and limits.

@@ -21,7 +21,50 @@ class Model(BaseModel):
         return self
 
 
+class Integrity(Model):
+    tabs: bool = False
+    focus: bool = False
+    fullscreen: bool = False
+    paste: bool = False
+    warnings: bool = False
+    history: bool = False
+    similarity: bool = False
+    agreement: bool = False
+    manual_review: bool = False
+    paste_chars: int = Field(300, ge=10, le=65536)
+    switches: int = Field(4, ge=2, le=50)
+    exits: int = Field(3, ge=2, le=50)
+    addition: int = Field(500, ge=50, le=65536)
+    absence_seconds: int = Field(120, ge=30, le=600)
+    match_percent: int = Field(85, ge=50, le=100)
+    retention_days: int = Field(14, ge=1, le=90)
+
+    @property
+    def tracking(self):
+        return any((self.tabs, self.focus, self.fullscreen, self.paste, self.history, self.manual_review, self.similarity))
+
+
+class Activity(Model):
+    key: str = Field(pattern=r"^[a-zA-Z0-9_-]{8,64}$")
+    kind: Literal["leave", "return", "blur", "focus", "exit", "paste", "open", "edit"]
+    at: Stamp
+    problem_id: Name | None = None
+    language: Language | None = None
+    amount: int | None = Field(None, ge=0, le=10000000)
+    source: str | None = None
+
+
+class Batch(Model):
+    events: list[Activity] = Field(min_length=1, max_length=32)
+
+
+class Review(Model):
+    status: Literal["reviewing", "resolved", "dismissed"]
+    notes: str = Field("", max_length=2000)
+
+
 class Settings(Model):
+    integrity: Integrity = Field(default_factory=Integrity)
     description: str = ""
     rules: str = ""
     logo: str = Field("", pattern=r"^(https://[^\s]+)?$", max_length=500)

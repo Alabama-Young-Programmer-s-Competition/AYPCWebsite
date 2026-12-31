@@ -1,3 +1,4 @@
+import type { Monitor } from '../services/integrity'
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api'
 import 'monaco-editor/esm/vs/basic-languages/python/python.contribution'
 import 'monaco-editor/esm/vs/basic-languages/cpp/cpp.contribution'
@@ -8,7 +9,7 @@ import { el } from './ui'
 
 Object.assign(self, { MonacoEnvironment: { getWorker: () => new Worker('/worker.js', { type: 'module' }) } })
 
-export function mount(w: View, notify: (msg: string) => void) {
+export function mount(w: View, notify: (msg: string) => void, monitor?: Monitor) {
   const { e, me } = w
   const pid = w.page.split('/')[1]
   const language = el<HTMLSelectElement>('#language')
@@ -19,7 +20,12 @@ export function mount(w: View, notify: (msg: string) => void) {
     ariaLabel: 'Solution source code', model: null
   })
   function theme() { monaco.editor.setTheme(document.documentElement.classList.contains('dark') ? 'vs-dark' : 'vs') }
+  let snapshot = () => {}
+  const timer = monitor && e.config.integrity.history ? setInterval(() => snapshot(), 45000) : undefined
+  window.addEventListener('pagehide', saveSnapshot)
+  function saveSnapshot() { snapshot() }
   function changeLanguage() {
+    snapshot()
     editor.getModel()?.dispose()
     const lang = me.languages[language.value]
     const key = draftKey(me.id, e.id, e.team!.id, pid, language.value)
@@ -28,11 +34,34 @@ export function mount(w: View, notify: (msg: string) => void) {
     request = crypto.randomUUID()
     upload.accept = lang.extension
     el('#java').hidden = language.value !== 'java'
-    model.onDidChangeContent(() => {
+    const current = language.value
+    let changed = false, largest = 0, lastSnapshot = -Infinity
+    snapshot = () => {
+      if (changed) {
+        monitor?.edit(current, model.getValue(), largest)
+        lastSnapshot = performance.now()
+      }
+      largest = 0
+      changed = false
+    }
+    model.onDidChangeContent(event => {
+      if (monitor && e.config.integrity.history) {
+        changed = true
+        for (const change of event.changes) largest = Math.max(largest, change.text.length - change.rangeLength)
+        if (largest >= e.config.integrity.addition && performance.now() - lastSnapshot > 5000) snapshot()
+      }
       request = crypto.randomUUID()
       try { localStorage.setItem(key, model.getValue()) } catch { notify('Could not save draft locally') }
     })
   }
+  editor.onDidPaste(event => {
+    const c = e.config.integrity
+    if (c?.paste || c?.warnings) {
+      const size = editor.getModel()?.getValueLengthInRange(event.range) || 0
+      if (monitor) monitor.paste(language.value, size)
+      else if (e.state === 'live' && c.warnings && size >= c.paste_chars) notify('Large paste. Check the contest rules.')
+    }
+  })
   language.onchange = changeLanguage
   upload.onchange = async () => {
     const file = upload.files?.[0]
@@ -48,7 +77,13 @@ export function mount(w: View, notify: (msg: string) => void) {
   changeLanguage()
   return {
     theme,
-    dispose() { editor.getModel()?.dispose(); editor.dispose() },
-    submission() { return { source: editor.getValue(), language: language.value, problem_id: pid, request_id: request } }
+    dispose() {
+      snapshot()
+      clearInterval(timer)
+      window.removeEventListener('pagehide', saveSnapshot)
+      editor.getModel()?.dispose()
+      editor.dispose()
+    },
+    submission() { snapshot(); return { source: editor.getValue(), language: language.value, problem_id: pid, request_id: request } }
   }
 }

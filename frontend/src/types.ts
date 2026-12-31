@@ -1,9 +1,11 @@
+import type { Policy } from './services/integrity'
 export type Registry = Record<string, { name: string; extension: string; editor: string }>
 export interface User {
   id: string; email: string; admin: number; disabled: number; team_id?: string; judge?: string
 }
 export interface Profile extends User { languages: Registry; demo: boolean; mock: boolean; worker_mode?: boolean; reviewed_java?: boolean; worker_languages?: string[] | null }
 export interface Settings {
+  integrity: Policy
   description: string; rules: string; logo: string; accent: string
   opens: number; closes: number; start: number; duration: number; practice: number; freeze: number
   minimum: number; maximum: number; capacity: number; self_register: boolean; approval: boolean; require_school: boolean
@@ -29,6 +31,7 @@ export interface Question {
   id: string; problem_id?: string; team_id?: string; message: string; answer?: string; shared: number; resolved: number; updated: number
 }
 export interface EventData {
+  needs_agreement?: boolean
   id: string; name: string; config: Settings; state: string; started: number; ends: number; now: number; frozen: boolean
   role: 'admin' | 'competitor' | 'judge'; team: Team | null; eligible: boolean; mine: Entry | null
   divisions: Division[]; board: Entry[]; problems: Problem[]; history: Submission[]; attempts?: Record<string, { n: number; solved: number }>

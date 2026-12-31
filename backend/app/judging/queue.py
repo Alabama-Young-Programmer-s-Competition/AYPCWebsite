@@ -6,6 +6,7 @@ from app.db import limit, local, now, require, transaction, uid
 from app.judging.providers import provider, reviewed_java_enabled, worker_mode
 from app.schemas import Settings
 from app.services.events import Event
+from app.services import integrity
 from app.services.scoring import ERROR
 
 
@@ -46,6 +47,9 @@ def submit(event, data, validation=False):
     db.insert("submissions", id=sid, competition_id=event.id, user_id=user, team_id=team, problem_id=data.problem_id,
               language=data.language, source=data.source, request_id=data.request_id, submitted=event.time,
               verdict="Pending", total=count)
+    if not validation and event.state == "live" and event.cfg.integrity.tracking:
+        with integrity.advisory(db):
+            integrity.submission(event, data, sid)
     # Held Java submissions have no claimable jobs until an admin reviews the source.
     if data.language != "java" or not reviewed_java_enabled():
         enqueue(event, sid, data.problem_id, 1)
@@ -99,7 +103,7 @@ def finish(job, result=None, failed=False, require_fresh=False):
     with transaction() as db:
         # Snapshot a scheduled freeze before changing any verdict.
         actor = db.need("select * from profiles where id=?", job["user_id"])
-        Event(db, actor, job["competition_id"])
+        event = Event(db, actor, job["competition_id"])
         current = db.lock("select * from judging_jobs where id=? and lease=?", job["id"], job["lease"])
         if not current or (require_fresh and current["due"] <= now()):
             return False
@@ -119,6 +123,9 @@ def finish(job, result=None, failed=False, require_fresh=False):
                 join test_cases t on t.id=r.case_id where r.submission_id=? and r.attempt=? order by t.position""",
                 sid, job["attempt"])]
             verdict = ERROR if ERROR in verdicts else next((v for v in verdicts if v != "Accepted"), "Accepted")
+            if event.cfg.integrity.tracking and job["attempt"] == 1:
+                with integrity.advisory(db):
+                    integrity.completed(event, sid)
             db.execute("update submissions set verdict=?,passed=? where id=?", (verdict, verdicts.count("Accepted"), sid))
         return True
 

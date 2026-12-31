@@ -99,6 +99,7 @@ def history(offset: int=Query(0, ge=0), size: int=Query(30, ge=1, le=100), e=Dep
 @contest.get("/submissions/{sid}", tags=["Submissions"])
 def inspect(sid: str, e=Depends(event)):
     s = e.db.need("select * from submissions where competition_id=? and id=?", e.id, sid)
+    require(not e.needs_agreement())
     require(e.admin or (s["team_id"] and (e.staff or (e.team and s["team_id"] == e.team["id"]))))
     data = {"source": s["source"], "verdict": s["verdict"]}
     if e.admin and s["language"] == "java" and s["verdict"] == "Pending":

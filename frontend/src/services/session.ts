@@ -56,6 +56,7 @@ export function signIn(start: (token: string) => void) {
 
 export async function signOut() {
   sessionStorage.removeItem('account')
+  for (const key of Object.keys(sessionStorage)) if (key.startsWith('aypc:events:')) sessionStorage.removeItem(key)
   for (const k of Object.keys(localStorage)) if (k.startsWith('aypc:source:')) localStorage.removeItem(k)
   if (auth) await auth.signOut()
   location.reload()
